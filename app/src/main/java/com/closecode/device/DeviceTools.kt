@@ -90,6 +90,7 @@ object DeviceTools {
             }
         }
         val before = packageName?.let { packageStamp(context, it) }
+        val accessibilityBefore = CloseCodeAccessibilityService.current() != null
         return runCatching {
             val session = InstallHelper.install(context, target, packageName.orEmpty())
             if (session < 0) {
@@ -106,6 +107,16 @@ object DeviceTools {
                     addProperty("package", packageName.orEmpty())
                     if (apkCertificates.isNotEmpty()) {
                         addProperty("signature", apkCertificates.first())
+                    }
+                    val accessibilityAfter = CloseCodeAccessibilityService.current() != null
+                    if (!accessibilityAfter) {
+                        addProperty("accessibility", false)
+                        if (accessibilityBefore) addProperty("accessibilityChanged", true)
+                        addProperty(
+                            "accessibilityNote",
+                            "Installing an APK can turn off CloseCode's accessibility service. " +
+                                "Run closecode accessibility status; if it is off, ask the user to enable it.",
+                        )
                     }
                     if (installed) {
                         addProperty("installed", true)
@@ -218,14 +229,18 @@ object DeviceTools {
         }
     }
 
-    fun ui(arguments: List<String>, expectedPackage: String? = null): JsonObject {
+    fun ui(
+        context: Context? = null,
+        arguments: List<String>,
+        expectedPackage: String? = null,
+    ): JsonObject {
         val service = CloseCodeAccessibilityService.current()
             ?: return error("Enable CloseCode in Settings > Accessibility, then try again.")
                 .apply { addProperty("needsAccessibility", true) }
         val action = arguments.firstOrNull()?.lowercase(Locale.US) ?: "dump"
         val rest = arguments.drop(1)
         val expected = expectedPackage?.takeIf { it.isNotBlank() }
-        val foreground = if (expected != null) {
+        var foreground = if (expected != null) {
             awaitForeground(
                 timeoutMs = FOREGROUND_TIMEOUT_MS,
                 expected = expected,
@@ -234,6 +249,17 @@ object DeviceTools {
             )
         } else {
             service.foregroundPackage()
+        }
+        if (expected != null && foreground != expected && action == "tap" && context != null) {
+            val launch = launch(context, null, expected)
+            if (launch.get("ok")?.asBoolean == true) {
+                foreground = awaitForeground(
+                    timeoutMs = FOREGROUND_TIMEOUT_MS,
+                    expected = expected,
+                    pollMs = FOREGROUND_POLL_MS,
+                    foreground = { service.foregroundPackage() },
+                )
+            }
         }
         if (expected != null && foreground != expected) {
             return error(
@@ -398,6 +424,7 @@ object DeviceTools {
         addProperty("width", snapshot.width)
         addProperty("height", snapshot.height)
         addProperty("truncated", snapshot.truncated)
+        addProperty("shape", "flat-nodes")
         add("nodes", JsonArray().apply { snapshot.nodes.forEach { add(nodeJson(it)) } })
     }
 

@@ -36,11 +36,7 @@ object LogcatReader {
             val raw = process.inputStream.bufferedReader().use { it.readLines() }
             if (!process.waitFor(4, TimeUnit.SECONDS)) process.destroy()
             val parsed = raw.mapIndexed { index, text -> line(index, text) }
-            val matched = parsed.filter { entry ->
-                entry.text.contains(packageName) ||
-                    entry.text.contains("FATAL EXCEPTION") ||
-                    entry.text.contains("AndroidRuntime")
-            }.takeLast(limit)
+            val matched = parsed.filter { keeps(packageName, it.text) }.takeLast(limit)
             if (matched.isEmpty()) {
                 Snapshot(
                     emptyList(),
@@ -57,6 +53,20 @@ object LogcatReader {
                     "Android limits what an app can see.",
             )
         }
+    }
+
+    /**
+     * Another app's fatal exception is useful, but CloseCode's own proxy lines are not.
+     * The package match is exact, so a user project that merely contains CloseCode's package
+     * name is not thrown away.
+     */
+    fun keeps(packageName: String, text: String): Boolean {
+        val packageMatch = text.contains(packageName)
+        val selfMatch = (text.contains("com.closecode") || text.contains("OpenCodeProxy.tunnel")) &&
+            !packageMatch
+        return packageMatch ||
+            (!selfMatch &&
+                (text.contains("FATAL EXCEPTION") || text.contains("AndroidRuntime")))
     }
 
     /** A logcat brief line: `D/Tag( 1234): message`. */

@@ -1,6 +1,7 @@
 package com.closecode.build
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -39,6 +40,14 @@ class LogcatReaderTest {
 
         val fatal = LogcatReader.visible(lines, LogcatReader.Level.Error, "fatal")
         assertEquals(listOf(lines[1]), fatal)
+    }
+
+    @Test
+    fun anotherAppsCrashIsKeptButCloseCodeLinesAreNot() {
+        assertTrue(LogcatReader.keeps("com.example.app", "E/AndroidRuntime( 200): FATAL EXCEPTION: main"))
+        assertFalse(LogcatReader.keeps("com.example.app", "E/AndroidRuntime( 200): FATAL EXCEPTION: OpenCodeProxy.tunnel"))
+        assertTrue(LogcatReader.keeps("com.example.app", "I/Example( 300): start com.example.app"))
+        assertFalse(LogcatReader.keeps("com.example.app", "D/Other( 400): unrelated"))
     }
 
     @Test

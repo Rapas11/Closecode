@@ -91,6 +91,24 @@ class ProjectCreationRulesTest {
     }
 
     @Test
+    fun aClonedAndroidProjectIsLabelledAsAnApp() {
+        val directory = tmp.newFolder("clone")
+        File(directory, "build.gradle.kts").writeText(
+            "plugins { id(\"com.android.application\") }\n",
+        )
+
+        assertEquals(TemplateTab.App, importedTab(directory))
+    }
+
+    @Test
+    fun aClonedWebsiteIsLabelledAsAWebsite() {
+        val directory = tmp.newFolder("clone-web")
+        File(directory, "index.html").writeText("<html></html>\n")
+
+        assertEquals(TemplateTab.Web, importedTab(directory))
+    }
+
+    @Test
     fun theDerivedPackageIsALegalJavaPackage() {
         val derived = defaultPackageName("notes-2")
 

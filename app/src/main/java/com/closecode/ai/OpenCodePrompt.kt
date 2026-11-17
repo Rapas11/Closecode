@@ -143,7 +143,9 @@ internal object OpenCodePrompt {
         - `closecode describe` — the project's facts (package, SDK levels, sources, toolchain).
         - `closecode doctor` — what is missing and the exact command that fixes it.
         - `closecode toolchain status --json` — JDK, Gradle, SDK and cache paths and sizes.
-        - `closecode check` — the static checks, no build.
+        - `closecode check` — static checks when Full Gradle is not ready; with Gradle ready it
+          runs the project's own Gradle checks.
+
         - `closecode build` — a debug APK with the phone's engine; add `--release` for release.
         - `closecode clean [--gradle-caches|--sdk]` — delete build output, Gradle dependency
           caches, or the downloaded SDK.

@@ -327,9 +327,7 @@ object CloseCodeControl {
                 }
                 "check" -> {
                     it.soTimeout = 0
-                    val json = runBlocking { staticCheck(context, request, "check") }
-                    send(output, json)
-                    finish(output, ok(json))
+                    finish(output, runBlocking { check(context, request, output) })
                 }
                 "github" -> {
                     it.soTimeout = 0
@@ -356,7 +354,7 @@ object CloseCodeControl {
         } else {
             arguments
         }
-        return DeviceTools.ui(cleaned, expectedPackage = packageName)
+        return DeviceTools.ui(context, cleaned, expectedPackage = packageName)
     }
 
     private fun testUi(context: Context, request: JsonObject): JsonObject {
@@ -408,6 +406,7 @@ object CloseCodeControl {
             context,
             project.directory,
             path?.let { CommandPaths.resolve(it, string(request, "cwd")) },
+            waitMs = 20_000,
             openSettings = openSettings,
         )
     }
@@ -1303,6 +1302,37 @@ object CloseCodeControl {
             }
         })
         return true
+    }
+
+    /**
+     * `closecode check`: Full Gradle runs the project's own checks when it is ready, and the
+     * static checker is only the phone-safe fallback. That keeps one verify loop that works
+     * for both engines instead of always failing on a Full Gradle project.
+     */
+    private suspend fun check(context: Context, request: JsonObject, output: OutputStream): Boolean {
+        val project = resolveProject(
+            context,
+            cwd = string(request, "cwd"),
+            slug = string(request, "project"),
+        ) ?: run {
+            send(output, error("Run closecode from a registered project folder."))
+            return false
+        }
+        val setup = try {
+            BuildSetupFactory.create(context, project)
+        } catch (error: Throwable) {
+            send(output, error(error.message ?: error.javaClass.simpleName))
+            return false
+        }
+        val useGradle = chooseGradle(
+            args(request),
+            setup.gradle != null,
+            com.closecode.build.ProjectSettings.read(project.directory).engine,
+        )
+        if (useGradle) return fullGradle(context, request, output, "check")
+        val json = staticCheck(context, request, "check")
+        send(output, json)
+        return ok(json)
     }
 
     /** `closecode check`: the project's static checks, without building. */

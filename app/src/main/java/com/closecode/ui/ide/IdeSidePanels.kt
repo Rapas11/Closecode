@@ -123,6 +123,7 @@ internal fun IdeSidePanel(
     body: @Composable ColumnScope.() -> Unit,
 ) {
     val cc = com.closecode.ui.theme.LocalCcColors.current
+    val keyboardOpen = KeyboardVisibility.open
     Box(
         Modifier
             .width(234.dp)
@@ -174,12 +175,18 @@ internal fun IdeSidePanel(
                 Modifier
                     .weight(1f)
                     .fillMaxWidth()
-                    .then(if (runCard != null) Modifier.padding(bottom = 76.dp) else Modifier),
+                    .then(
+                        if (runCard != null && !keyboardOpen) {
+                            Modifier.padding(bottom = 76.dp)
+                        } else {
+                            Modifier
+                        },
+                    ),
             ) {
                 body()
             }
         }
-        if (runCard != null) {
+        if (runCard != null && !keyboardOpen) {
             Box(
                 Modifier
                     .align(Alignment.BottomCenter)

@@ -184,16 +184,12 @@ internal object DeviceControl {
                 remedy = "Open Settings > Apps > CloseCode > Install unknown apps and allow it.",
             )
         }
-        val session = com.closecode.build.InstallHelper.install(context, apk)
-        return if (session < 0) {
-            CommandEnvelope.failed("Android refused the install session.", code = "install_failed")
-        } else {
-            CommandEnvelope.of(ok = true).apply {
-                addProperty("session", session)
-                addProperty("apk", apk.absolutePath)
-                addProperty("note", "Android is showing its install confirmation.")
-            }
-        }
+        return DeviceTools.install(
+            context = context,
+            project = File("."),
+            apk = apk,
+            waitMs = 20_000,
+        )
     }
 
     private fun uninstall(context: Context, arguments: List<String>): JsonObject {

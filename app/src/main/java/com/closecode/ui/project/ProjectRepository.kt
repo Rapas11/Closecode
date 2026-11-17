@@ -2,6 +2,7 @@ package com.closecode.ui.project
 
 import android.content.Context
 import com.closecode.ai.OpenCodeSessions
+import com.closecode.build.ProjectTypeDetector
 import com.closecode.ui.git.GitService
 import com.closecode.ui.model.ProjectConfig
 import com.closecode.ui.model.ProjectFile
@@ -28,6 +29,17 @@ fun ProjectRepository.headBranch(slug: String): String? = runCatching {
 
 /** The kind of colour a status word needs on screen: red, orange, green or muted. */
 enum class ProjectStatusKind { Ok, Warning, Error, Muted }
+/**
+ * A clone is labelled by what is actually in the folder, not by the button that started it.
+ * The detector already understands Gradle Android projects, so the record can say App
+ * instead of the website default every clone used to get.
+ */
+internal fun importedTab(directory: File): TemplateTab =
+    when (ProjectTypeDetector.detect(directory).primary) {
+        ProjectTypeDetector.GRADLE_ANDROID -> TemplateTab.App
+        else -> TemplateTab.Web
+    }
+
 
 private fun ProjectRecord.ageFallback(): String {
     val days = ((System.currentTimeMillis() - lastOpened) / 86_400_000L).toInt().coerceAtLeast(0)
@@ -124,7 +136,22 @@ class ProjectRepository(context: Context) {
                 val raw = runCatching {
                     store.readText(slug, ProjectStore.METADATA)
                 }.getOrNull() ?: return@mapNotNull null
-                val record = ProjectRecord.fromJson(slug, raw) ?: return@mapNotNull null
+                val stored = ProjectRecord.fromJson(slug, raw) ?: return@mapNotNull null
+                // A clone that used to be labelled Web keeps its wrong label until it is read
+                // again. Correct it from the files on disk, so an old Android clone does not
+                // look like a website after this update.
+                val record = if (stored.imported) {
+                    val detected = importedTab(store.projectDir(slug))
+                    if (detected != stored.tab) {
+                        val corrected = stored.copy(tab = detected)
+                        runCatching { store.createFile(slug, ProjectStore.METADATA, corrected.toJson()) }
+                        corrected
+                    } else {
+                        stored
+                    }
+                } else {
+                    stored
+                }
                 val packageName = runCatching { packageOf(record) }.getOrNull()
                 registry.ensure(record.id, record.slug, record.name, packageName)
                 if (!hasStoredId(raw)) {
@@ -266,7 +293,7 @@ class ProjectRepository(context: Context) {
                 id = id,
                 slug = slug,
                 name = cleanName,
-                tab = TemplateTab.Web,
+                tab = importedTab(target),
                 templateIndex = 0,
                 templateName = "",
                 config = ProjectConfig(),

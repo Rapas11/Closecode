@@ -126,13 +126,13 @@ internal object UiScript {
     ): JsonObject = when (action.lowercase()) {
         "launch", "open" -> DeviceTools.launch(context, projectDir, packageName)
         "stop", "kill" -> DeviceTools.stop(context, projectDir, packageName)
-        "tap", "click" -> DeviceTools.ui(listOf("tap") + selector(step))
-        "wait" -> DeviceTools.ui(listOf("wait") + selector(step) + timeout(step) +
+        "tap", "click" -> DeviceTools.ui(context, listOf("tap") + selector(step))
+        "wait" -> DeviceTools.ui(context, listOf("wait") + selector(step) + timeout(step) +
             if (step.boolean("gone") == true) listOf("--gone") else emptyList())
-        "assert" -> DeviceTools.ui(listOf("assert") + selector(step))
-        "type", "text" -> DeviceTools.ui(listOf("type", step.string("text").orEmpty()))
-        "scroll" -> DeviceTools.ui(listOf("scroll", step.string("direction") ?: "down") + selector(step))
-        "dump" -> DeviceTools.ui(listOf("dump"))
+        "assert" -> DeviceTools.ui(context, listOf("assert") + selector(step))
+        "type", "text" -> DeviceTools.ui(context, listOf("type", step.string("text").orEmpty()))
+        "scroll" -> DeviceTools.ui(context, listOf("scroll", step.string("direction") ?: "down") + selector(step))
+        "dump" -> DeviceTools.ui(context, listOf("dump"))
         "key" -> DeviceTools.input(listOf("key", step.string("key") ?: "back"))
         "sleep", "wait-ms" -> {
             Thread.sleep(step.long("ms")?.coerceIn(0, 60_000) ?: 500)

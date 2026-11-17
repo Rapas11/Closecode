@@ -4535,6 +4535,7 @@ private fun IdeExplorer(
     val cc = com.closecode.ui.theme.LocalCcColors.current
 
     val listState = rememberLazyListState()
+    val keyboardOpen = KeyboardVisibility.open
 
     val q = query.trim().lowercase()
     val matched = if (q.isEmpty()) tree else tree.filter { it.path.lowercase().contains(q) }
@@ -4851,11 +4852,11 @@ private fun IdeExplorer(
         }
         // v7: the run card floats above the Files panel's bottom, so only that tab reserves
         // its strip. Source Control uses the full height for its own commit controls.
-        if (tab == FilesTab) Spacer(Modifier.height(76.dp))
+        if (tab == FilesTab && !keyboardOpen) Spacer(Modifier.height(76.dp))
     }
         // Files, like every side panel, floats the run card. The Source Control tab does not
         // (its commit controls own the bottom strip).
-        if (tab == FilesTab && runCard != null) {
+        if (tab == FilesTab && runCard != null && !keyboardOpen) {
             Box(
                 Modifier
                     .align(Alignment.BottomCenter)
