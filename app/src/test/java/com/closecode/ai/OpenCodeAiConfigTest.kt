@@ -127,6 +127,19 @@ class OpenCodeAiConfigTest {
     }
 
     @Test
+    fun anExactRuleCanBeFoundWithoutChangingTheToolSetting() {
+        val json = rules(
+            Triple("*", "*", "allow"),
+            Triple("shell", "*", "ask"),
+            Triple("shell", "closecode build*", "allow"),
+        )
+
+        assertTrue(OpenCodeAiConfig.hasRule(json, "shell", "closecode build*", "allow"))
+        assertFalse(OpenCodeAiConfig.hasRule(json, "shell", "closecode run*", "ask"))
+        assertEquals("ask", OpenCodeAiConfig.permission(json, "shell"))
+    }
+
+    @Test
     fun untouchedIsTrueOnlyWithoutAWildcardRule() {
         val json = rules(
             Triple("read", "*.env", "ask"),

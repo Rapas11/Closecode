@@ -239,6 +239,7 @@ object JobManager {
             loaded = true
             val file = stateFile(context)
             if (!file.isFile) return
+            var changed = false
             runCatching {
                 val array = JsonParser.parseString(file.readText()).asJsonArray
                 array.forEach { element ->
@@ -257,10 +258,37 @@ object JobManager {
                         exitCode = json.int("exitCode"),
                         endedAt = json.long("endedAt"),
                     )
-                    jobs[job.id] = if (job.status == "running") job.copy(status = "lost") else job
+                    if (job.status == "running") {
+                        // The app process that owned this job is gone. Kill the orphan before
+                        // marking it lost, or a dev server outlives the app that started it.
+                        reapOrphan(job)
+                        jobs[job.id] = job.copy(status = "lost")
+                        changed = true
+                    } else {
+                        jobs[job.id] = job
+                    }
                 }
             }.onFailure { DebugLog.crumb("JOBS", "state read failed: ${it.javaClass.simpleName}") }
+            if (changed) persist(context)
         }
+    }
+
+    /**
+     * A persisted pid is only killed when `/proc` still names the command the job was started
+     * with. Pids are reused, and killing a stranger's process would be worse than leaving one.
+     */
+    private fun reapOrphan(job: JobInfo) {
+        if (job.pid <= 0) return
+        val proc = File("/proc/${job.pid}")
+        if (!proc.exists()) return
+        val cmdline = runCatching { File(proc, "cmdline").readText() }.getOrDefault("")
+        val first = job.command.trim().substringBefore(' ')
+        if (first.isEmpty() || !cmdline.contains(first)) {
+            DebugLog.crumb("JOBS", "not reaping ${job.id}: pid ${job.pid} no longer matches")
+            return
+        }
+        runCatching { ProcessTree.killPid(job.pid.toInt()) }
+            .onFailure { DebugLog.crumb("JOBS", "reap failed: ${it.javaClass.simpleName}") }
     }
 
     private fun persist(context: Context) {

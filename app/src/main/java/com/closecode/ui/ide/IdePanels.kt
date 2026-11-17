@@ -968,25 +968,51 @@ internal fun BuildLogScreen(
     onOpenFile: (String, Int) -> Unit,
     onBack: () -> Unit,
     onAskAi: (ProjectDiagnostic) -> Unit = {},
+    /** Raw compiler/Gradle output, newest build only. */
+    output: List<String> = emptyList(),
+    /** True when the last build failed, even if no structured diagnostic could be parsed. */
+    failed: Boolean = false,
+    /** The engine's own failure line, when it has one. */
+    summary: String? = null,
 ) {
     val c = LocalPageColors.current
     // No BackHandler here: the IDE's single ordered chain owns Back (buildLogOpen branch),
     // so a competing handler can never steal it out of order.
     Column(Modifier.fillMaxSize().background(c.mock.page)) {
         PanelBackBar("Build log", onBack)
-        if (errors.isEmpty() && warnings.isEmpty()) {
+        val structured = errors.size + warnings.size
+        if (structured == 0 && output.isEmpty()) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Text(
-                    text = "Clean in ${formatBuildTime(elapsedMs)} — nothing to show.",
-                    color = c.textMuted,
+                    text = when {
+                        failed -> summary ?: "The build failed, but it wrote no output."
+                        else -> "Clean in ${formatBuildTime(elapsedMs)} — nothing to show."
+                    },
+                    color = if (failed) c.mock.danger else c.textMuted,
                     fontSize = 13.sp,
                     fontFamily = Sans,
+                    modifier = Modifier.padding(horizontal = 24.dp),
                 )
             }
             return@Column
         }
         LazyColumn(Modifier.weight(1f).fillMaxWidth()) {
-            items(errors.size + warnings.size) { index ->
+            if (failed && !summary.isNullOrBlank()) {
+                item(key = "summary") {
+                    Text(
+                        text = summary,
+                        color = c.mock.danger,
+                        fontSize = 12.sp,
+                        fontFamily = Mono,
+                        lineHeight = 17.sp,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(c.mock.dangerBg)
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                    )
+                }
+            }
+            items(structured) { index ->
                 val row = if (index < errors.size) {
                     errors[index] to true
                 } else {
@@ -1022,6 +1048,35 @@ internal fun BuildLogScreen(
                     )
                 }
                 Box(Modifier.fillMaxWidth().height(1.dp).background(c.mock.divider))
+            }
+            if (output.isNotEmpty()) {
+                item(key = "output-title") {
+                    Text(
+                        text = "BUILD OUTPUT",
+                        color = c.textMuted,
+                        fontSize = 11.sp,
+                        fontFamily = Sans,
+                        fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
+                        letterSpacing = 0.8.sp,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                    )
+                }
+                items(output.size) { index ->
+                    Text(
+                        text = output[index],
+                        color = if (output[index].contains("error", ignoreCase = true)) {
+                            c.mock.danger
+                        } else {
+                            c.text
+                        },
+                        fontSize = 11.sp,
+                        fontFamily = Mono,
+                        lineHeight = 16.sp,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 1.dp),
+                    )
+                }
             }
         }
     }

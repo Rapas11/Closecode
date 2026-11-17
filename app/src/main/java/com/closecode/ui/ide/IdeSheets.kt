@@ -1164,6 +1164,12 @@ internal fun IdeRunSheet(
                 }
             }
             Spacer(Modifier.height(14.dp))
+            Column(
+                Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+            ) {
             // What a run costs here: this phone is both the builder and the device, so no
             // cable, no other machine and no emulator enters the picture.
             Row(
@@ -1362,7 +1368,11 @@ internal fun IdeRunSheet(
                             when (step.state) {
                                 StepState.DONE -> com.closecode.ui.CcIcon("check", c.mock.green, 15.dp, 2.4f)
                                 StepState.FAILED -> com.closecode.ui.CcIcon("x", c.mock.danger, 15.dp, 2.4f)
-                                StepState.RUNNING -> com.closecode.ui.CcIcon("refresh", c.mock.accent, 15.dp, 2.4f)
+                                StepState.RUNNING -> androidx.compose.material3.CircularProgressIndicator(
+                                    modifier = Modifier.size(15.dp),
+                                    color = c.mock.accent,
+                                    strokeWidth = 2.dp,
+                                )
                                 StepState.PENDING -> com.closecode.ui.CcIcon("more", c.mock.faint, 15.dp, 2.4f)
                             }
                             Spacer(Modifier.width(10.dp))
@@ -1381,8 +1391,8 @@ internal fun IdeRunSheet(
                     }
                 }
             }
-            Spacer(Modifier.weight(1f))
-            Spacer(Modifier.height(16.dp))
+            }
+            Spacer(Modifier.height(12.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Box(
                     Modifier

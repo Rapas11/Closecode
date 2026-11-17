@@ -15,6 +15,30 @@ import java.util.concurrent.TimeUnit
  * secret vault; passwords are not supported, so a key secret is written to a private temp file
  * only for the length of the rsync/scp call.
  */
+/** How much rsync/scp output is kept; a dry-run of a large tree can be enormous. */
+internal const val MAX_DEPLOY_OUTPUT_CHARS = 64 * 1024
+
+/** Keeps the tail of the transfer log without letting one deploy grow the process heap. */
+internal class BoundedDeployOutput(private val limit: Int = MAX_DEPLOY_OUTPUT_CHARS) {
+    private val text = StringBuilder()
+
+    @Volatile
+    var truncated: Boolean = false
+        private set
+
+    @Synchronized
+    fun append(line: String) {
+        text.append(line).append('\n')
+        if (text.length > limit) {
+            text.delete(0, text.length - limit)
+            truncated = true
+        }
+    }
+
+    @Synchronized
+    fun snapshot(): String = text.toString()
+}
+
 internal object DeployCommand {
 
     fun run(context: Context, projectDir: File, arguments: List<String>): JsonObject {
@@ -70,16 +94,21 @@ internal object DeployCommand {
         val keyFile = keyValue?.let { writeKey(context, it) }
         try {
             val tools = tools(context)
+            // rsync and scp both spawn ssh; without it the transfer fails halfway with a less
+            // useful error, and rsync's -e would fall back to whatever is on PATH.
+            if (!tools.ssh) {
+                return toolRemedy("ssh")
+            }
             if (source.isFile) {
                 if (!tools.scp) {
                     return toolRemedy("scp")
                 }
-                return transferFile(context, projectDir, source, host, user, path, port, keyFile, dryRun, tools)
+                return transferFile(context, projectDir, source, host, user, path, port, keyFile, dryRun)
             }
             if (!tools.rsync) {
                 return toolRemedy("rsync")
             }
-            return transferTree(context, projectDir, source, host, user, path, port, keyFile, dryRun, tools)
+            return transferTree(context, projectDir, source, host, user, path, port, keyFile, dryRun)
         } finally {
             keyFile?.delete()
         }
@@ -106,10 +135,16 @@ internal object DeployCommand {
                 addProperty("tar", tools.tar)
             })
             addProperty("vaultDurable", secrets.durable())
-            if (!tools.rsync) {
-                add("warnings", JsonArray().apply {
+            val warnings = buildList {
+                if (!tools.ssh) {
+                    add("The shell pack is missing ssh; run closecode setup --shell to update it.")
+                }
+                if (!tools.rsync) {
                     add("The shell pack is missing rsync; run closecode setup --shell to update it.")
-                })
+                }
+            }
+            if (warnings.isNotEmpty()) {
+                add("warnings", JsonArray().apply { warnings.forEach { add(it) } })
             }
         }
     }
@@ -181,7 +216,6 @@ internal object DeployCommand {
         port: Int,
         key: File?,
         dryRun: Boolean,
-        tools: Tools,
     ): JsonObject {
         val command = mutableListOf("rsync", "-az", "--delete")
         listOf(".git", "build", ".gradle", "node_modules", ".closecode.json", ".env").forEach {
@@ -189,7 +223,7 @@ internal object DeployCommand {
         }
         if (dryRun) command += "--dry-run"
         command += "-e"
-        command += sshCommand(port, key, tools.ssh)
+        command += sshCommand(port, key)
         val target = if (path.endsWith("/")) path else "$path/"
         command += "${source.absolutePath}/"
         command += "$user@$host:$target"
@@ -214,7 +248,6 @@ internal object DeployCommand {
         port: Int,
         key: File?,
         dryRun: Boolean,
-        tools: Tools,
     ): JsonObject {
         if (dryRun) {
             return CommandEnvelope.of(ok = true).apply {
@@ -240,17 +273,19 @@ internal object DeployCommand {
         return envelope(result, false, file, host, path)
     }
 
-    private fun sshCommand(port: Int, key: File?, ssh: Boolean): String {
-        val binary = if (ssh) "ssh" else "ssh"
-        return buildString {
-            append(binary)
+    private fun sshCommand(port: Int, key: File?): String =
+        buildString {
+            append("ssh")
             append(" -p ").append(port)
             key?.let { append(" -i ").append(it.absolutePath) }
             append(" -o StrictHostKeyChecking=accept-new")
         }
-    }
 
-    private data class Execution(val code: Int, val output: String)
+    private data class Execution(
+        val code: Int,
+        val output: String,
+        val truncated: Boolean = false,
+    )
 
     private fun execute(context: Context, projectDir: File, command: List<String>, timeout: Long): Execution {
         val builder = ProcessBuilder(command)
@@ -261,14 +296,22 @@ internal object DeployCommand {
         val process = runCatching { builder.start() }.getOrElse {
             return Execution(-1, it.message ?: "Could not start ${command.first()}.")
         }
+        val output = BoundedDeployOutput()
         val reader = Thread {
-            runCatching { process.inputStream.bufferedReader().use { it.readText() } }
+            runCatching {
+                process.inputStream.bufferedReader().useLines { lines ->
+                    lines.forEach { output.append(it) }
+                }
+            }
         }.apply { isDaemon = true; start() }
         val finished = runCatching { process.waitFor(timeout, TimeUnit.MILLISECONDS) }.getOrDefault(false)
-        if (!finished) process.destroyForcibly()
+        if (!finished) {
+            output.append("Deploy timed out after ${timeout / 1000} seconds.")
+            process.destroyForcibly()
+        }
         reader.join(3_000)
         val code = runCatching { process.exitValue() }.getOrDefault(124)
-        return Execution(code, "")
+        return Execution(code, output.snapshot(), output.truncated)
     }
 
     private fun envelope(result: Execution, dryRun: Boolean, source: File, host: String, path: String): JsonObject {
@@ -282,6 +325,7 @@ internal object DeployCommand {
                 addProperty("source", source.absolutePath)
                 addProperty("host", host)
                 addProperty("path", path)
+                addDeployOutput(result)
             }
         }
         return CommandEnvelope.of(ok = true).apply {
@@ -290,7 +334,14 @@ internal object DeployCommand {
             addProperty("host", host)
             addProperty("path", path)
             addProperty("exitCode", 0)
+            addDeployOutput(result)
         }
+    }
+
+    private fun JsonObject.addDeployOutput(result: Execution) {
+        val text = result.output.trimEnd()
+        if (text.isNotEmpty()) addProperty("output", text)
+        if (result.truncated) addProperty("outputTruncated", true)
     }
 
     private fun safeHost(value: String): Boolean =

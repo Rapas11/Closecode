@@ -2,6 +2,9 @@ package com.closecode.ui.ide
 
 import java.io.File
 import java.util.concurrent.CopyOnWriteArrayList
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.yield
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -234,6 +237,34 @@ class TerminalTest {
         val session = TerminalSession(1)
         session.submit("ls -la", "slug", store, "~/Blank app $ ")
         assertEquals(listOf("~/Blank app $ ls -la"), session.lines.toList())
+        session.close()
+    }
+
+    @Test
+    fun aDrainKeepsReadingAfterThePanelWouldHaveGone() = runBlocking {
+        val session = TerminalSession(1)
+        session.startDrain(this)
+        session.output.trySend("still here")
+        session.output.trySend(EXIT_MARKER + "7")
+        yield()
+
+        assertEquals("still here", session.lines.last())
+        assertEquals(7, session.lastExit)
+        session.close()
+    }
+
+    @Test
+    fun aCommandThatNeverReturnsIsStoppedByTheWatchdog() = runBlocking {
+        val store = TerminalHistoryStore(
+            com.closecode.ui.settings.InMemoryKeyValueStore(),
+        )
+        val session = TerminalSession(1)
+        session.startDrain(this)
+        session.submit("sleep 999", "slug", store, "~/Blank app $ ", watchdogMs = 10)
+        delay(50)
+
+        assertFalse(session.commandRunning)
+        assertTrue(session.lines.any { it.contains("watchdog") })
         session.close()
     }
 

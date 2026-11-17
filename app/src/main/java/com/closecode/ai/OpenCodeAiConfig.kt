@@ -133,6 +133,21 @@ object OpenCodeAiConfig {
     /** True when nothing about [tool] is in the config, so OpenCode walks its own default. */
     fun untouched(json: JsonObject, tool: String) = permission(json, tool).isEmpty()
 
+    /** True when the exact rule is present, in any position. */
+    fun hasRule(json: JsonObject, action: String, resource: String, effect: String): Boolean {
+        val rules = json.getAsJsonArray("permissions") ?: return false
+        for (index in 0 until rules.size()) {
+            val rule = rules.get(index) as? JsonObject ?: continue
+            if (stringField(rule, "action") == action &&
+                stringField(rule, "resource") == resource &&
+                stringField(rule, "effect") == effect
+            ) {
+                return true
+            }
+        }
+        return false
+    }
+
     private fun stringField(json: JsonObject, name: String): String =
         runCatching { json.get(name)?.asString }.getOrNull().orEmpty()
 }

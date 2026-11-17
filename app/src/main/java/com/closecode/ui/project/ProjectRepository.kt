@@ -2,6 +2,7 @@ package com.closecode.ui.project
 
 import android.content.Context
 import com.closecode.ai.OpenCodeSessions
+import com.closecode.ui.git.GitService
 import com.closecode.ui.model.ProjectConfig
 import com.closecode.ui.model.ProjectFile
 import com.closecode.ui.model.SelectedTemplate
@@ -260,6 +261,7 @@ class ProjectRepository(context: Context) {
         target.mkdirs()
         try {
             clone(target)
+            GitService(target).ensureLocalIdentity()
             val record = ProjectRecord(
                 id = id,
                 slug = slug,
@@ -406,6 +408,9 @@ class ProjectRepository(context: Context) {
 
     fun createFile(slug: String, relative: String, content: String) =
         store.createFile(slug, relative, content)
+
+    fun createFileBytes(slug: String, relative: String, bytes: ByteArray) =
+        store.createFileBytes(slug, relative, bytes)
 
     fun createFolder(slug: String, relative: String) = store.createFolder(slug, relative)
 

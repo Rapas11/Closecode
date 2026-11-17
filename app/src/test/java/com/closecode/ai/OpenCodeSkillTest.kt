@@ -54,6 +54,9 @@ class OpenCodeSkillTest {
         assertTrue(script.contains("closecode ui dump"))
         assertTrue(script.contains("closecode gradle"))
         assertTrue(script.contains("--gradle"))
+        assertTrue(script.contains("`todowrite`"))
+        assertTrue(script.contains("ask the user whether you should install and"))
+        assertTrue(script.contains("If they test it, stop and wait"))
     }
 
     @Test

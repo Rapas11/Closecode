@@ -101,8 +101,12 @@ Source of truth for the build under test:
 | Capability | Evidence |
 |---|---|
 | Settings installs JDK 17, Gradle, platform 35, build-tools, platform-tools, licenses — one installer, two front ends (Settings + `closecode setup`) | `ui/settings/SettingsPages.kt:828-1120`; `control/SetupCommand.kt:60-190` |
-| **AAPT2 override written by the app**, so `./gradlew` uses the arm64 binary | `build/GradleUserProperties.kt`; `build/AndroidProjectFiles.kt` (shim v2 writes `android.aapt2FromMavenOverride`); `build/PlatformStore.kt:207-247` |
-| `./gradlew` shim is phone-safe, sets `GRADLE_USER_HOME` and the selected JDK, and refreshes itself | `build/AndroidProjectFiles.kt` (`GRADLEW`), `:96-118` |
+| **AAPT2 override written by the app**, so the phone wrapper uses the arm64 binary | `build/GradleUserProperties.kt`; `build/AndroidProjectFiles.kt` (shim v2 writes `android.aapt2FromMavenOverride`); `build/PlatformStore.kt:207-247` |
+| Imported projects keep their own `gradlew`; the phone-safe delegate is `./gradlew.closecode` | `build/AndroidProjectFiles.kt` (`GRADLEW_CLOSECODE`, `ensureWrapper`) |
+| `./gradlew.closecode` sets `GRADLE_USER_HOME`, the selected JDK and refreshes itself | `build/AndroidProjectFiles.kt` (`GRADLEW`) |
+| Build-speed defaults are written once and user values are preserved: parallel, caching, in-process Kotlin | `build/GradleUserProperties.kt` (`PARALLEL_KEY`, `CACHING_KEY`, `KOTLIN_STRATEGY_KEY`) |
+| Gradle workers use every CPU Android allows, capped at 8; parallel builds turn on above one worker | `build/GradleBuildOptions.kt` (`defaultWorkers`, `parseCpuList`, `MAX_WORKERS`) |
+| `closecode doctor --json` reports allowed/online/total CPUs, chosen workers and any Android CPU limit | `control/DiagnosticsCommands.kt` (`DoctorCommand`); `build/GradleBuildOptions.kt` (`CpuInfo`) |
 | Resumable, checksum-verified downloads for every component | `tools/GradleTools.kt:272-330`; `tools/ShellToolsStore.kt:219-266`; `build/PlatformStore.kt:322-375` |
 | A failed install keeps the previous working version | `tools/GradleTools.kt:151-250`; `tools/ShellToolsStore.kt:60-158` |
 | Removing Gradle keeps the dependency cache; cache clearing is a separate action | `tools/GradleTools.kt:252-270`; `tools/GradleTools.kt` (`removeGradleRootExceptCache`); `control/CloseCodeControl.kt:884-905` |
@@ -1117,7 +1121,7 @@ available to the user through the CLI and the app. Every command states the reas
 | `doctor` | `doc` | Diagnostics with remedies | — | **yes** | — |
 | `toolchain` | — | Toolchain status (`--json`) | — | **yes** | Lists installed components and missing ones |
 | `setup` | — | Install or remove toolchain components | — | **yes** | One installer, two front ends with Settings (`control/SetupCommand.kt:60-190`) |
-| `tool` | — | Run a build tool: `aapt2`, `d8`, `r8`, `kotlinc` | — | **yes** | 600 s timeout (`control/ToolBridge.kt:40`) |
+| `tool` | — | Run a build tool: `aapt2`, `d8`, `r8`, `kotlinc` | — | **yes** | 600 s timeout (`control/ToolBridge.kt:40`); also works outside a project, using the current folder or a private work folder |
 | `tools` | — | List the available build tools | — | **yes** | — |
 | `signing` | `sign` | Signing key status, generate, import, select, delete | — | **yes** | One key for every engine and build path |
 | `selftest` | — | Run the on-device self-test | — | **yes** | 19 checks today; the registry adds one |
@@ -1131,11 +1135,11 @@ available to the user through the CLI and the app. Every command states the reas
 | `screenshot` | — | Capture a screenshot | screen | **no** | MediaProjection; needs the user's consent (`device/control/ScreenControl.kt:18-22`) |
 | `screen` | — | Start/stop screen recording | screen | **no** | Same consent |
 | `notifications` | — | List, dismiss, reply to notifications | notifications | **no** | NotificationListenerService |
-| `ui` | — | UI tree, tap, scroll, wait, assert | ui-automation | **no** | Accessibility-driven; asks first (`device/control/DeviceControl.kt:41-62`) |
+| `ui` | — | UI tree, tap, scroll, wait, assert | ui-automation | **no** | Accessibility-driven; asks first (`device/control/DeviceControl.kt:41-62`). Taps wait for the package, retry up to three times, and report `foreground`, `attempts` and the matched `node` |
 | `test-ui` | — | Run a JSON UI script | ui-automation | **no** | Same gate |
 | `input` | — | Tap, swipe, long-press, type, key | ui-automation | **no** | Same gate |
 | `accessibility` | `a` | Accessibility service status | — | **no** | Diagnostic for the service itself |
-| `apps` | — | List apps, app info, launch, stop, uninstall, clear | ui-automation for automation | **no** | `apps clear` is refused with a reason (`device/control/DeviceControl.kt:224-235`) |
+| `apps` | — | List apps, app info, launch, stop, uninstall, clear | ui-automation for automation | **no** | `apps clear` is refused with a reason (`device/control/DeviceControl.kt:224-235`). `apps uninstall --yes` opens Android's confirmation and returns `needs_user` until the user confirms |
 | `app` | — | Status of the running app | — | **yes** | — |
 | `install` | — | Install an APK | install (granted) | **yes** | Signature pre-check; the system dialog still appears |
 | `launch` | — | Launch an app | ui-automation | **no** | — |
@@ -1144,13 +1148,13 @@ available to the user through the CLI and the app. Every command states the reas
 | `stop-all` | — | Stop every running device job | — | **no** | Can cancel the agent's own work |
 | `intent` | — | Open, start, broadcast, share an intent | ui-automation | **no** | — |
 | `export` | — | Export project files | files | **no** | — |
-| `files` | — | List, copy, share files in the shared folder | files | **no** | Scoped to `getExternalFilesDir(null)/shared` (`device/control/DeviceControl.kt:449-538`) |
+| `files` | — | List, copy, share files in the shared folder | files | **no** | Scoped to `getExternalFilesDir(null)/shared` (`device/control/DeviceControl.kt:449-538`); a missing path, a path outside the root and a missing file each return a distinct error code |
 
 ### 4. Process and environment
 
 | Command | Aliases | Purpose | Permission | Agent | Notes |
 |---|---|---|---|---|---|
-| `exec` | — | Run a shell command | **shell** (never self-granted) | **no** | 120 s default timeout, tree kill, destructive patterns need `--approve` (`device/control/DeviceControl.kt:690-786`) |
+| `exec` | — | Run a shell command | **shell** (never self-granted) | **no** | 120 s default timeout, tree kill, destructive patterns need `--approve` (`device/control/DeviceControl.kt:690-786`). `ShellEnvironment` copies Android runtime variables so `pm`, `am` and `content` work |
 | `jobs` | — | List, stop, tail background jobs | — | **yes** | Logs in `files/jobs/<id>.log` |
 | `serve` | — | Run a development server | — | **yes** | Background job; logs streamed |
 | `preview` | — | Serve a static preview | — | **yes** | Local HTTP server, loopback only (`ui/project/PreviewServer.kt`) |
@@ -1162,7 +1166,7 @@ available to the user through the CLI and the app. Every command states the reas
 
 | Command | Aliases | Purpose | Permission | Agent | Notes |
 |---|---|---|---|---|---|
-| `github` | — | Clone, push, pull, repository info | network (granted) | **yes** | HTTPS only; the token never enters the repo (`ui/github/GitHubRemote.kt:148-178`) |
+| `github` | — | Clone, push, pull, repository info; `status` shows the account and scopes | network (granted) | **yes** | HTTPS only; the token never enters the repo (`ui/github/GitHubRemote.kt:148-178`); sign-in requests `repo read:user workflow` |
 | `git` | — | — | — | — | **Not a command.** Git is used through the shell and the app's Git panel; the agent docs list only real verbs (`ai/OpenCodeAgentMd.kt:81`) |
 
 ### 6. Secrets, consent and audit

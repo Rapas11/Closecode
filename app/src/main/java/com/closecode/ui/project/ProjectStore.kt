@@ -53,8 +53,10 @@ class ProjectStore(context: Context) {
     }
 
     fun deletePath(slug: String, relative: String): Boolean {
-        val file = ProjectSafety.resolveInProject(projectDir(slug), relative)
+        val root = projectDir(slug)
+        val file = ProjectSafety.resolveInProject(root, relative)
         ProjectSafety.ensureWritable(file)
+        ProjectSafety.ensureNotProjectRoot(root, file)
         return if (file.isDirectory) file.deleteRecursively() else file.delete()
     }
 
@@ -70,6 +72,13 @@ class ProjectStore(context: Context) {
      * string written through [ProjectSafety.writeAtomic] would leave a file where a folder belongs,
      * and the drawer would then refuse to expand it.
      */
+    /** Creates a file with bytes in it, for the images that are imported from the phone. */
+    fun createFileBytes(slug: String, relative: String, bytes: ByteArray) {
+        val file = ProjectSafety.resolveInProject(projectDir(slug), relative)
+        ProjectSafety.ensureWritable(file)
+        ProjectSafety.writeAtomicBytes(file, bytes)
+    }
+
     fun createFolder(slug: String, relative: String) {
         val dir = ProjectSafety.resolveInProject(projectDir(slug), relative)
         ProjectSafety.ensureWritable(dir)
@@ -183,6 +192,7 @@ class ProjectStore(context: Context) {
     fun deleteProject(slug: String): Boolean {
         val dir = projectDir(slug)
         if (!dir.isDirectory) return false
+        if (dir.canonicalFile == projectsRoot.canonicalFile) return false
         return dir.deleteRecursively()
     }
 

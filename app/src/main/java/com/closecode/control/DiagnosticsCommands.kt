@@ -7,6 +7,7 @@ import android.os.Build
 import android.os.PowerManager
 import com.closecode.build.BuildCoordinator
 import com.closecode.build.BuildSetup
+import com.closecode.build.GradleBuildOptions
 import com.closecode.build.GradleReader
 import com.closecode.build.PlatformStore
 import com.closecode.build.SdkPlatforms
@@ -338,6 +339,7 @@ object DoctorCommand {
             })
             add("checks", checks)
             add("optionalChecks", JsonArray().apply { optionalChecks.forEach { add(it) } })
+            add("cpu", GradleBuildOptions.cpuInfo().toJson())
             add("toolchain", ToolchainStatusCommand.run(context))
         }
     }

@@ -82,6 +82,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.closecode.build.ProcessTree
 import com.closecode.debug.DebugLog
 import com.closecode.ui.components.HeaderAction
 import com.closecode.ui.components.ScreenHeader
@@ -371,8 +372,11 @@ internal class ShellProcess(
      * CTRL+C stop a runaway command instead of sitting there looking busy.
      */
     fun killRunning() {
-        runCatching { process?.destroy() }
-        stdin?.close()
+        val target = process
+        // A pipe has no foreground process group, so the shell's own children are the command.
+        // Killing only the shell leaves a runaway Gradle or `sleep` holding the pipe and the CPU.
+        if (target != null) ProcessTree.terminate(target)
+        runCatching { stdin?.close() }
         stdin = null
         process = null
     }
@@ -515,7 +519,8 @@ internal fun IdeTerminal(
     // the one on screen. A shell whose output stopped being read while it sat in another tab would
     // fill its pipe and wedge — the same hang that folding standard error into standard output was
     // there to prevent, arriving through a different door.
-    LaunchedEffect(sessions) {
+    LaunchedEffect(sessions.sessions) {
+        sessions.startDrains()
         sessions.sessions.forEach { session ->
             launch {
                 withContext(Dispatchers.IO) { session.start(projectRoot, pipeShell) }
@@ -542,23 +547,6 @@ internal fun IdeTerminal(
                         if (session.submit(command, projectSlug, historyStore, prompt)) {
                             onFilesChanged()
                         }
-                    }
-                }
-                // Drained here rather than on the reader thread: compose state is written on the
-                // thread that owns the composition, and the reader is not it.
-                for (line in session.output) {
-                    val exit = parseExitMarker(line)
-                    if (exit != null) {
-                        session.lastExit = exit
-                        session.commandRunning = false
-                        session.finishRun(exit)
-                    } else {
-                        // Short, plain errors: shell noise is rewritten before drawing.
-                        val clean = rewriteShellNoise(line)
-                        session.appendLine(
-                            clean,
-                            if (isErrorLine(clean)) TermTone.Error else TermTone.Output,
-                        )
                     }
                 }
             }

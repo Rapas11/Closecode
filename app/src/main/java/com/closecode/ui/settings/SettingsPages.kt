@@ -59,11 +59,11 @@ import com.closecode.tools.GradleToolsStore
 import com.closecode.tools.InstalledJdk
 import com.closecode.tools.JdkStore
 import com.closecode.tools.NativeToolsStore
-import com.closecode.tools.OptionalPack
 import com.closecode.tools.OptionalPacks
 import com.closecode.tools.PythonPackRepair
 import com.closecode.tools.ShellToolsManifest
 import com.closecode.tools.ShellToolsStore
+import com.closecode.ui.CcIcon
 import com.closecode.ui.github.TokenStore
 import com.closecode.ui.project.ProjectRecord
 import com.closecode.ui.theme.LocalPageColors
@@ -115,6 +115,8 @@ Removing the app removes its private storage, including projects and signing key
 internal fun SettingsPageScaffold(
     title: String,
     onBack: () -> Unit,
+    /** The "…" button in the top right, for the actions that should not be a tap away. */
+    menu: (@Composable () -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val c = LocalPageColors.current
@@ -144,6 +146,13 @@ internal fun SettingsPageScaffold(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
+            Spacer(Modifier.weight(1f))
+            if (menu != null) {
+                Box(
+                    Modifier.size(34.dp),
+                    contentAlignment = Alignment.Center,
+                ) { menu() }
+            }
         }
         Column(
             Modifier
@@ -375,10 +384,29 @@ internal fun CredentialsPage(onBack: () -> Unit) {
     }
 }
 
+/** What the Gradle page read in one go. */
+private data class GradleSnapshot(
+    val ready: Boolean,
+    val sdkReady: Boolean,
+    val bytes: Long,
+    val packages: List<String>,
+)
+
+/** What the Native tools page read in one go. */
+private data class NativeSnapshot(
+    val ready: Boolean,
+    val ndkReady: Boolean,
+    val cmakeReady: Boolean,
+    val bytes: Long,
+    val gradleReady: Boolean,
+)
+
 @Composable
-internal fun SdkManagerPage(onBack: () -> Unit) {
+internal fun SdkManagerPage(
+    onBack: () -> Unit,
+    onShowLicences: () -> Unit = {},
+) {
     val context = LocalContext.current
-    val c = LocalPageColors.current
     val store = remember(context) {
         PlatformStore(context, SharedPreferencesKeyValueStore(context))
     }
@@ -386,238 +414,229 @@ internal fun SdkManagerPage(onBack: () -> Unit) {
     var license by remember { mutableStateOf(store.licenseAccepted()) }
     var licenseFiles by remember { mutableStateOf(store.licensesReady()) }
     var installed by remember { mutableStateOf(store.installedPlatforms().toSet()) }
-    var buildTools by remember { mutableStateOf(store.buildToolsAapt2() != null) }
-    var platformTools by remember { mutableStateOf(store.platformToolsReady()) }
-    var busy by remember { mutableStateOf<String?>(null) }
-    var progress by remember { mutableStateOf<Pair<Long, Long>?>(null) }
+    var defaultPlatform by remember { mutableStateOf(store.defaultPlatform()) }
+    var defaultBuildTools by remember { mutableStateOf(store.defaultBuildTools()) }
+    var picker by remember { mutableStateOf(TcSdkPicker.None) }
+    var download by remember { mutableStateOf<TcSdkDownload>(TcSdkDownload.None) }
     var message by remember { mutableStateOf<String?>(null) }
-    var pendingInstall by remember { mutableStateOf<Int?>(null) }
-    var pendingTools by remember { mutableStateOf(false) }
+    var platformTools by remember { mutableStateOf(store.platformToolsReady()) }
+    var platformToolsBusy by remember { mutableStateOf(false) }
+    var loaded by remember { mutableStateOf(false) }
 
-    fun install(api: Int) {
-        busy = "Android $api"
-        progress = null
-        message = null
+    // The page reads the disk, so the state is taken when the page opens rather than
+    // guessed from the last time it was here.
+    LaunchedEffect(store) {
+        license = store.licenseAccepted()
+        licenseFiles = store.licensesReady()
+        installed = store.installedPlatforms().toSet()
+        defaultPlatform = store.defaultPlatform()
+        defaultBuildTools = store.defaultBuildTools()
+        platformTools = store.platformToolsReady()
+        loaded = true
+    }
+
+    /**
+     * A download needs the Android SDK licence, and the licence is the user's to accept.
+     * The old page asked at the moment of the install; the new design lets the user choose
+     * first, so the choice is refused with a line that says what to do.
+     */
+    fun licenceAccepted(): Boolean = license
+
+    /**
+     * A download cannot ask halfway through, so the licence is accepted for the user before
+     * it starts. The acceptance is permanent; there is no path that takes it back.
+     */
+    fun ensureLicence(): Boolean {
+        if (!license || !licenseFiles) {
+            store.acceptLicense()
+            license = store.licenseAccepted()
+            licenseFiles = store.licensesReady()
+        }
+        return license && licenseFiles
+    }
+
+    /** Downloads a platform and makes it the default, then asks about the old one. */
+    fun installPlatform(api: Int) {
+        val oldLabel = installed.firstOrNull { it != api }?.let { "Android $it" }
+        val oldSize = installed.firstOrNull { it != api }?.let { old ->
+            SdkPlatforms.firstOrNull { it.api == old }?.sizeBytes?.let { bytes ->
+                (bytes / 1_000_000).toInt()
+            }
+        }
+        download = TcSdkDownload.Running("Android $api", 0, 0)
         scope.launch {
             val result = withContext(Dispatchers.IO) {
                 store.installPlatform(api) { done, total ->
-                    scope.launch { progress = done to total }
+                    scope.launch {
+                        val mb = if (total > 0) (done * 100 / total).toInt() else 0
+                        download = TcSdkDownload.Running(
+                            "Android $api",
+                            mb,
+                            SdkPlatforms.firstOrNull { it.api == api }
+                                ?.let { (it.sizeBytes / (1024 * 1024)).toInt() } ?: 0,
+                        )
+                    }
                 }
             }
             installed = store.installedPlatforms().toSet()
-            busy = null
-            progress = null
-            message = result.exceptionOrNull()?.message
-                ?: "Android $api installed."
+            val failure = result.exceptionOrNull()
+            if (failure != null) {
+                message = failure.message ?: "The download did not finish."
+                download = TcSdkDownload.None
+            } else {
+                store.setDefaultPlatform(api)
+                defaultPlatform = api
+                message = null
+                download = TcSdkDownload.Finished("Android $api", oldLabel, oldSize)
+            }
         }
     }
 
-    fun installTools() {
-        busy = "Build tools"
-        progress = null
-        message = null
+    /** The same for the build tools. */
+    fun installBuildTools(version: String) {
+        val oldLabel = defaultBuildTools.takeIf { it != version }
+        download = TcSdkDownload.Running("Build tools $version", 0, 0)
         scope.launch {
             val result = withContext(Dispatchers.IO) {
                 store.installBuildTools { done, total ->
-                    scope.launch { progress = done to total }
+                    scope.launch {
+                        val mb = if (total > 0) (done * 100 / total).toInt() else 0
+                        download = TcSdkDownload.Running("Build tools $version", mb, 15)
+                    }
                 }
             }
-            buildTools = store.buildToolsAapt2() != null
-            busy = null
-            progress = null
-            message = result.exceptionOrNull()?.message ?: "Build tools installed."
+            val failure = result.exceptionOrNull()
+            if (failure != null) {
+                message = failure.message ?: "The download did not finish."
+                download = TcSdkDownload.None
+            } else {
+                store.setDefaultBuildTools(version)
+                defaultBuildTools = version
+                message = null
+                download = TcSdkDownload.Finished("Build tools $version", oldLabel, null)
+            }
         }
     }
 
-    /** P0-3: the same downloader the CLI uses, with the same pinned archive and checksum. */
-    fun installPlatformTools() {
-        busy = "Platform tools"
-        progress = null
-        message = null
-        scope.launch {
-            val result = withContext(Dispatchers.IO) {
-                store.installPlatformTools { done, total ->
-                    scope.launch { progress = done to total }
-                }
-            }
-            platformTools = store.platformToolsReady()
-            licenseFiles = store.licensesReady()
-            busy = null
-            progress = null
-            message = result.exceptionOrNull()?.message ?: "Platform tools installed."
-        }
-    }
-
-    SettingsPageScaffold(title = "SDK Manager", onBack = onBack) {
-        Text(
-            "Platforms are downloaded from Google. Build tools come from AndroidIDE; the " +
-                "bundled aapt2 stays available as a fallback.",
-            color = c.mock.muted,
-            fontSize = 12.sp,
-            lineHeight = 18.sp,
-            fontFamily = Sans,
+    val platforms = SdkPlatforms.map { platform ->
+        TcSdkChoice(
+            id = "android-${platform.api}",
+            label = "Android ${platform.api}",
+            installed = platform.api in installed,
+            sizeMb = (platform.sizeBytes / 1_000_000).toInt(),
+            isDefault = platform.api == defaultPlatform && platform.api in installed,
         )
-        if (!license) {
-            PageCard {
-                Text(
-                    "The Android SDK License must be accepted before a platform can be installed.",
-                    color = c.mock.text,
-                    fontSize = 13.sp,
-                    fontFamily = Sans,
-                )
-                PageAction("Accept Android SDK License") {
-                    store.acceptLicense()
-                    license = true
-                    licenseFiles = store.licensesReady()
-                    if (pendingTools) {
-                        pendingTools = false
-                        installPlatformTools()
-                    }
-                    pendingInstall?.let { api ->
-                        pendingInstall = null
-                        install(api)
-                    }
-                }
-            }
-        }
-        SdkPlatforms.forEach { platform ->
-            PageCard {
-                Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            "Android ${platform.api}",
-                            color = c.mock.text,
-                            fontSize = 14.sp,
-                            fontFamily = Sans,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                        Text(
-                            if (platform.api in installed) "Installed · ${platform.fileName}"
-                            else humanBytes(platform.sizeBytes),
-                            color = c.mock.muted,
-                            fontSize = 12.sp,
-                            fontFamily = Mono,
-                        )
-                    }
-                    if (platform.api in installed) {
-                        PageAction("Remove", danger = true) {
-                            store.removePlatform(platform.api)
-                            installed = store.installedPlatforms().toSet()
-                        }
-                    } else {
-                        PageAction(if (busy == "Android ${platform.api}") "Installing…" else "Install") {
-                            if (busy != null) return@PageAction
-                            if (!license) pendingInstall = platform.api else install(platform.api)
-                        }
-                    }
-                }
-            }
-        }
-        PageCard {
-            Text(
-                "AndroidIDE build-tools 35.0.1",
-                color = c.mock.text,
-                fontSize = 14.sp,
-                fontFamily = Sans,
-                fontWeight = FontWeight.SemiBold,
-            )
-            Text(
-                if (buildTools) "Installed · aapt2 available"
-                else "Not installed · bundled aapt2 is used",
-                color = c.mock.muted,
-                fontSize = 12.sp,
-                fontFamily = Sans,
-            )
-            if (buildTools) {
-                PageAction("Remove", danger = true) {
-                    store.removeBuildTools()
-                    buildTools = false
-                }
-            } else {
-                PageAction(if (busy == "Build tools") "Installing…" else "Install build tools") {
-                    if (busy == null) installTools()
-                }
-            }
-        }
-        PageCard {
-            Text(
-                "Platform tools 34.0.4",
-                color = c.mock.text,
-                fontSize = 14.sp,
-                fontFamily = Sans,
-                fontWeight = FontWeight.SemiBold,
-            )
-            Text(
-                if (platformTools) "Installed · adb available"
-                else "Not installed · Gradle needs this package",
-                color = c.mock.muted,
-                fontSize = 12.sp,
-                fontFamily = Sans,
-            )
-            if (platformTools) {
-                PageAction("Remove", danger = true) {
-                    if (store.removePlatformTools()) platformTools = false
-                }
-            } else {
-                PageAction(
-                    if (busy == "Platform tools") "Installing…" else "Install platform tools",
-                ) {
-                    if (busy != null) return@PageAction
-                    if (!license) pendingTools = true else installPlatformTools()
-                }
-            }
-        }
-        PageCard {
-            Text(
-                "SDK licenses",
-                color = c.mock.text,
-                fontSize = 14.sp,
-                fontFamily = Sans,
-                fontWeight = FontWeight.SemiBold,
-            )
-            Text(
-                if (licenseFiles) "Written · android-sdk-license and previews"
-                else "Not written · a Gradle build will fail",
-                color = c.mock.muted,
-                fontSize = 12.sp,
-                fontFamily = Sans,
-            )
-            if (licenseFiles) {
-                PageAction("Remove", danger = true) {
-                    store.removeAllLicenses()
-                    licenseFiles = false
-                }
-            } else {
-                PageAction("Write license files") {
-                    store.acceptLicense()
-                    license = true
-                    licenseFiles = store.licensesReady()
-                    if (pendingTools) {
-                        pendingTools = false
-                        installPlatformTools()
-                    }
-                }
-            }
-        }
-        val current = busy
-        if (current != null) {
-            val p = progress
-            Text(
-                text = if (p == null || p.second <= 0) "$current…"
-                else "$current · ${humanBytes(p.first)} of ${humanBytes(p.second)}",
-                color = c.mock.muted,
-                fontSize = 12.sp,
-                fontFamily = Mono,
-            )
-        }
-        message?.let {
-            Text(it, color = c.mock.muted, fontSize = 12.sp, fontFamily = Sans)
-        }
     }
+    val buildTools = listOf(defaultBuildTools, PlatformStore.BUILD_TOOLS_VERSION)
+        .distinct()
+        .map { version ->
+            TcSdkChoice(
+                id = version,
+                label = version,
+                // A folder whose binaries are for another processor is not an install.
+                installed = store.buildToolsDir(version)
+                    ?.let { store.buildToolsUsable(it) } == true,
+                sizeMb = (PlatformStore.BUILD_TOOLS_SIZE / 1_000_000).toInt(),
+                isDefault = version == defaultBuildTools,
+            )
+        }
+    // Only what is really on the phone, and only when it is not the one in use.
+    val unused = installed.filter { it != defaultPlatform }
+    val unusedSummary = unused.firstOrNull()?.let { api ->
+        val size = SdkPlatforms.firstOrNull { it.api == api }?.sizeBytes
+        "Android $api" + (size?.let { " · frees ${it / 1_000_000} MB" } ?: "")
+    }
+
+    SdkManagerScreen(
+        state = TcSdkManagerState(
+            platforms = platforms,
+            buildTools = buildTools,
+            licencesAccepted = licenseFiles,
+            platformToolsInstalled = platformTools,
+            unusedSummary = unusedSummary,
+            picker = picker,
+            download = download,
+            loaded = loaded,
+            platformToolsBusy = platformToolsBusy,
+            message = message,
+        ),
+        onBack = onBack,
+        onOpenPicker = { picker = it },
+        onClosePicker = { picker = TcSdkPicker.None },
+        onChoose = { which, choice ->
+            when (which) {
+                TcSdkPicker.Platform -> {
+                    val api = choice.id.removePrefix("android-").toIntOrNull()
+                    if (api == null) return@SdkManagerScreen
+                    if (choice.installed) {
+                        // Already on the phone: it just becomes the default.
+                        store.setDefaultPlatform(api)
+                        defaultPlatform = api
+                        picker = TcSdkPicker.None
+                    } else if (!ensureLicence()) {
+                        message = "The SDK licence could not be written. Try again."
+                    } else {
+                        installPlatform(api)
+                    }
+                }
+                TcSdkPicker.BuildTools -> {
+                    if (choice.installed) {
+                        store.setDefaultBuildTools(choice.id)
+                        defaultBuildTools = choice.id
+                        picker = TcSdkPicker.None
+                    } else if (!ensureLicence()) {
+                        message = "The SDK licence could not be written. Try again."
+                    } else {
+                        installBuildTools(choice.id)
+                    }
+                }
+                TcSdkPicker.None -> Unit
+            }
+        },
+        onCancelDownload = { download = TcSdkDownload.None },
+        onRemoveOld = {
+            // The existing delete code.
+            val old = installed.firstOrNull { it != defaultPlatform }
+            if (old != null) {
+                store.removePlatform(old)
+                installed = store.installedPlatforms().toSet()
+            }
+            download = TcSdkDownload.None
+        },
+        onKeepOld = { download = TcSdkDownload.None },
+        onRemoveUnused = {
+            // The existing delete code for a platform that is not in use.
+            unused.forEach { store.removePlatform(it) }
+            installed = store.installedPlatforms().toSet()
+        },
+        onPlatformTools = {
+            // Tapping the row only installs; deleting a package is never one tap away.
+            if (!platformTools && !platformToolsBusy) {
+                platformToolsBusy = true
+                scope.launch {
+                    ensureLicence()
+                    val result = withContext(Dispatchers.IO) {
+                        store.installPlatformTools { _, _ -> }
+                    }
+                    platformTools = store.platformToolsReady()
+                    platformToolsBusy = false
+                    message = result.exceptionOrNull()?.message
+                }
+            }
+        },
+        onLicences = {
+            if (licenseFiles) {
+                // The acceptance is permanent: tapping the row shows the licence text, it
+                // never takes the acceptance back.
+                onShowLicences()
+            } else {
+                store.acceptLicense()
+                license = store.licenseAccepted()
+                licenseFiles = store.licensesReady()
+                message = null
+            }
+        },
+    )
 }
 
 @Composable
@@ -1022,6 +1041,7 @@ internal fun GradleToolsPage(
     val platform = remember(context) {
         PlatformStore(context, SharedPreferencesKeyValueStore(context))
     }
+    val jdks = remember(context) { JdkStore(context) }
     val scope = rememberCoroutineScope()
     var loaded by remember { mutableStateOf(false) }
     var ready by remember { mutableStateOf(false) }
@@ -1033,22 +1053,41 @@ internal fun GradleToolsPage(
     var progress by remember { mutableStateOf<ShellToolsStore.Progress?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var confirmRemove by remember { mutableStateOf(false) }
+    var showPackages by remember { mutableStateOf(false) }
+    var installedJdks by remember { mutableStateOf<List<InstalledJdk>>(emptyList()) }
+    var selectedJdk by remember { mutableStateOf("") }
 
     suspend fun refresh() {
-        val snapshot = withContext(Dispatchers.IO) {
-            GradleSnapshot(
-                ready = store.isReady(),
-                sdkReady = platform.androidJar(ProjectPins.COMPILE_SDK)?.isFile == true &&
-                    platform.buildToolsDir() != null,
-                bytes = store.installedBytes(),
-                packages = store.installedPackages(),
-            )
+        // Every read is guarded: one unreadable folder must not leave the page stuck on
+        // "Checking…" forever. loaded flips in finally so the screen always leaves that state.
+        try {
+            val snapshot = withContext(Dispatchers.IO) {
+                runCatching {
+                    GradleSnapshot(
+                        ready = store.isReady(),
+                        sdkReady = platform.androidJar(ProjectPins.COMPILE_SDK)?.isFile == true &&
+                            platform.buildToolsDir() != null,
+                        bytes = store.installedBytes(),
+                        packages = store.installedPackages(),
+                    )
+                }.getOrElse {
+                    GradleSnapshot(false, false, 0L, emptyList())
+                }
+            }
+            ready = snapshot.ready
+            sdkReady = snapshot.sdkReady
+            bytes = snapshot.bytes
+            packages = snapshot.packages
+            installedJdks = withContext(Dispatchers.IO) {
+                runCatching { jdks.installed() }.getOrElse { emptyList() }
+            }
+            selectedJdk = withContext(Dispatchers.IO) {
+                runCatching { jdks.selected()?.home?.absolutePath.orEmpty() }
+                    .getOrElse { "" }
+            }
+        } finally {
+            loaded = true
         }
-        ready = snapshot.ready
-        sdkReady = snapshot.sdkReady
-        bytes = snapshot.bytes
-        packages = snapshot.packages
-        loaded = true
     }
 
     fun install() {
@@ -1077,26 +1116,24 @@ internal fun GradleToolsPage(
                         report("download", "Build tools ${platform.buildToolsVersion()}", done, total,
                             "Downloading build tools…")
                     }.getOrThrow()
-                    report("download", "Platform tools", 0L, 0L, "Downloading platform tools…")
-                    platform.installPlatformTools { done, total ->
-                        report("download", "Platform tools", done, total,
-                            "Downloading platform tools…")
-                    }.getOrThrow()
-                    platform.installLicenses()
                     val result = store.install(progress = { update ->
                         report(update.stage, update.packageName ?: "JDK and Gradle",
                             update.doneBytes, update.totalBytes, update.message)
                     })
-                    if (result.ok) null else result.error ?: "The Gradle tools did not install."
-                } catch (problem: Throwable) {
-                    problem.message ?: problem.javaClass.simpleName
+                    if (!result.ok) {
+                        IllegalStateException(result.error ?: "The Gradle tools did not install.")
+                    } else {
+                        null
+                    }
+                } catch (error: Throwable) {
+                    error
                 }
             }
             installing = false
             progress = null
             refresh()
             if (failure != null) {
-                error = failure
+                error = failure.message ?: failure.javaClass.simpleName
             } else {
                 onChanged()
             }
@@ -1111,249 +1148,124 @@ internal fun GradleToolsPage(
             val removed = withContext(Dispatchers.IO) { store.remove() }
             removing = false
             refresh()
-            if (!removed) error = "The Gradle tools could not be removed."
-            onChanged()
+            if (!removed) error = "The Gradle tools could not be removed." else onChanged()
         }
     }
 
     LaunchedEffect(store) { refresh() }
 
-    SettingsPageScaffold(title = "Full Gradle", onBack = onBack) {
-        Text(
-            text = "Full Gradle is the default engine whenever it is installed, for editor builds " +
-                "and closecode build alike. The on-phone engine remains the fallback when it is " +
-                "not. This pack adds OpenJDK 17 and Gradle ${store.manifest.distribution.version}.",
-            color = c.mock.muted,
-            fontSize = 12.sp,
-            lineHeight = 18.sp,
-            fontFamily = Sans,
+    val jdkChoices = installedJdks.map { jdk ->
+        TcJdkChoice(
+            id = jdk.home.absolutePath,
+            label = "JDK ${jdk.version}",
+            detail = if (jdk.home.absolutePath == selectedJdk) "Selected" else "Tap to use",
+            selected = jdk.home.absolutePath == selectedJdk,
         )
+    }
+    val selectedVersion = installedJdks.firstOrNull { it.home.absolutePath == selectedJdk }?.version
+        ?.substringBefore(' ')
+        ?: "JDK 17"
 
-        when {
-            !loaded -> PageCard {
-                Text("Checking Gradle tools…", color = c.mock.muted, fontSize = 13.sp, fontFamily = Sans)
-            }
-
-            installing -> PageCard {
-                val current = progress
-                Text(
-                    text = current?.message ?: "Preparing the download…",
-                    color = c.mock.text,
-                    fontSize = 13.sp,
-                    fontFamily = Sans,
+    FullGradleScreen(
+        state = TcFullGradleState(
+            installed = ready,
+            loaded = loaded,
+            details = listOf(
+                "Gradle" to store.manifest.distribution.version,
+                "Java" to (selectedVersion),
+                "Size on phone" to humanBytes(bytes),
+                "Android SDK" to if (sdkReady) "Ready" else "Not installed",
+            ),
+            jdks = jdkChoices,
+            // The app does not really count the libraries, so no number is shown.
+            packageCount = null,
+            progressText = progress?.message
+                ?: if (installing) "Preparing the download…" else null,
+            errorText = error,
+            jdkToInstall = if (!jdks.jdk21Ready()) {
+                TcJdkChoice(
+                    id = "jdk-21",
+                    label = "JDK 21",
+                    detail = "Tap to install it",
+                    selected = false,
                 )
-                val fraction = if (current != null && current.totalBytes > 0) {
-                    (current.doneBytes.toFloat() / current.totalBytes).coerceIn(0f, 1f)
-                } else {
-                    0f
-                }
-                Box(
-                    Modifier
-                        .fillMaxWidth()
-                        .height(8.dp)
-                        .clip(RoundedCornerShape(4.dp))
-                        .background(c.chipBg),
-                ) {
-                    Box(
-                        Modifier
-                            .fillMaxWidth(fraction)
-                            .height(8.dp)
-                            .clip(RoundedCornerShape(4.dp))
-                            .background(c.mock.accent),
-                    )
-                }
-                if (current != null && current.totalBytes > 0) {
-                    Text(
-                        text = "${humanSize(current.doneBytes)} of " +
-                            humanSize(current.totalBytes),
-                        color = c.mock.muted,
-                        fontSize = 12.sp,
-                        fontFamily = Sans,
-                    )
-                }
-                Text(
-                    text = "Keep CloseCode open while the toolchain downloads.",
-                    color = c.mock.muted,
-                    fontSize = 11.sp,
-                    fontFamily = Sans,
-                )
+            } else {
+                null
+            },
+            sdkMissing = ready && !sdkReady,
+        ),
+        onBack = onBack,
+        onInstall = { install() },
+        onSelectJdk = { choice ->
+            val jdk = installedJdks.firstOrNull { it.home.absolutePath == choice.id } ?: return@FullGradleScreen
+            scope.launch {
+                withContext(Dispatchers.IO) { jdks.select(jdk) }
+                refresh()
+                onChanged()
             }
-
-            removing -> PageCard {
-                Text("Removing Gradle tools…", color = c.mock.muted, fontSize = 13.sp, fontFamily = Sans)
-            }
-
-            ready -> {
-                PageCard {
-                    Text(
-                        text = "JDK and Gradle installed",
-                        color = c.mock.green,
-                        fontSize = 14.sp,
-                        fontFamily = Sans,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                    Text(
-                        text = "Selected Java · ${store.javaHome.absolutePath}",
-                        color = c.mock.muted,
-                        fontSize = 12.sp,
-                        lineHeight = 18.sp,
-                        fontFamily = Sans,
-                    )
-                    Text(
-                        text = "Gradle ${store.manifest.distribution.version} · " +
-                            store.gradle.absolutePath,
-                        color = c.mock.muted,
-                        fontSize = 12.sp,
-                        lineHeight = 18.sp,
-                        fontFamily = Sans,
-                    )
-                    Text(
-                        text = "The editor, closecode build and ./gradlew all use the selected JDK.",
-                        color = c.mock.muted,
-                        fontSize = 12.sp,
-                        lineHeight = 18.sp,
-                        fontFamily = Sans,
-                    )
-                    Text(
-                        text = "${humanSize(bytes)} on this phone",
-                        color = c.mock.muted,
-                        fontSize = 13.sp,
-                        fontFamily = Sans,
-                    )
-                    if (packages.isNotEmpty()) {
-                        Text(
-                            text = packages.joinToString(" · "),
-                            color = c.mock.muted,
-                            fontSize = 12.sp,
-                            lineHeight = 18.sp,
-                            fontFamily = Sans,
-                        )
+        },
+        onOpenPackages = { showPackages = true },
+        onRemove = { confirmRemove = true },
+        onInstallJdk = { choice ->
+            // The same installer the Settings screen and the CLI use.
+            scope.launch {
+                val failure = withContext(Dispatchers.IO) {
+                    val result = jdks.install21 { update ->
+                        scope.launch { progress = update }
                     }
+                    if (result.ok) null else (result.error ?: "JDK 21 did not install.")
+                }
+                refresh()
+                if (failure != null) error = failure else onChanged()
+            }
+        },
+        onOpenSdk = onOpenSdk,
+    )
+
+    if (showPackages) {
+        TcSheet(onDismiss = { showPackages = false }) {
+            TcSheetTitle("Installed packages", "What the Gradle tools brought with them")
+            if (packages.isEmpty()) {
+                Text(
+                    "Nothing is listed.",
+                    color = c.mock.muted,
+                    fontSize = 12.5.sp,
+                    fontFamily = Sans,
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 6.dp),
+                )
+            } else {
+                packages.forEach { name ->
                     Text(
-                        text = if (sdkReady) {
-                            "Android SDK packages are ready. Editor and CLI builds use " +
-                                "Full Gradle by default."
-                        } else {
-                            "Android ${ProjectPins.COMPILE_SDK} and build-tools " +
-                                "${platform.buildToolsVersion()} are still missing. " +
-                                "Run the full toolchain download to repair them."
-                        },
-                        color = if (sdkReady) c.mock.muted else c.mock.danger,
-                        fontSize = 12.sp,
-                        lineHeight = 18.sp,
-                        fontFamily = Sans,
+                        text = name,
+                        color = c.mock.text,
+                        fontSize = 12.5.sp,
+                        fontFamily = Mono,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp),
                     )
                 }
-                if (!sdkReady) {
-                    PageCard {
-                        PageAction("Install missing Android SDK") { install() }
-                        PageAction("Open SDK Manager") { onOpenSdk() }
-                    }
-                }
-                PageCard {
-                    PageAction("Remove Gradle tools", danger = true) { confirmRemove = true }
-                }
-            }
-
-            else -> PageCard {
-                Text(
-                    text = "Not installed",
-                    color = c.mock.text,
-                    fontSize = 14.sp,
-                    fontFamily = Sans,
-                    fontWeight = FontWeight.SemiBold,
-                )
-                Text(
-                    text = "The download includes OpenJDK 17, Gradle " +
-                        "${store.manifest.distribution.version}, Android " +
-                        "${ProjectPins.COMPILE_SDK}, build-tools " +
-                        "${platform.buildToolsVersion()}, platform-tools and the SDK licenses.",
-                    color = c.mock.muted,
-                    fontSize = 12.sp,
-                    lineHeight = 18.sp,
-                    fontFamily = Sans,
-                )
-                Text(
-                    text = "This is a large download and needs several hundred MB free. " +
-                        "A Wi-Fi connection is recommended.",
-                    color = c.mock.muted,
-                    fontSize = 12.sp,
-                    lineHeight = 18.sp,
-                    fontFamily = Sans,
-                )
-                PageAction("Download full toolchain") { install() }
             }
         }
+    }
 
-        if (loaded && !installing && !removing) {
-            JdkSelectionCard(onChanged = onChanged)
-        }
-
-        error?.let { message ->
-            PageCard {
-                Text(
-                    text = message,
-                    color = c.mock.danger,
-                    fontSize = 13.sp,
-                    lineHeight = 19.sp,
-                    fontFamily = Sans,
-                )
-                if (!installing) PageAction("Try again") { install() }
-            }
-        }
-
-        if (confirmRemove) {
-            PageCard {
-                Text(
-                    text = "Remove the downloaded JDK and Gradle? Projects and project files " +
-                        "are not touched, and the dependency cache is kept, so the next build " +
-                        "does not have to download everything again. Use " +
-                        "\"clean --gradle-caches\" to clear that cache on purpose.",
-                    color = c.mock.text,
-                    fontSize = 13.sp,
-                    lineHeight = 19.sp,
-                    fontFamily = Sans,
-                )
-                if (removing) {
-                    Text("Removing…", color = c.mock.muted, fontSize = 12.sp, fontFamily = Sans)
-                } else {
-                    PageAction("Remove everything", danger = true) {
-                        confirmRemove = false
-                        remove()
-                    }
-                    PageAction("Cancel") { confirmRemove = false }
-                }
-            }
-        }
-
-        PageCard {
-            Text(
-                text = "Full Gradle is slower than CloseCode's engine and downloads project " +
-                    "dependencies on its first build. The Android SDK license and network access " +
-                    "still apply.",
-                color = c.mock.muted,
-                fontSize = 11.sp,
-                lineHeight = 17.sp,
-                fontFamily = Sans,
+    if (confirmRemove) {
+        TcSheet(onDismiss = { confirmRemove = false }) {
+            TcSheetTitle(
+                "Remove the Gradle tools?",
+                "JDK and Gradle are deleted. Your projects are not touched.",
             )
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                TcButton("Cancel", { confirmRemove = false }, Modifier.weight(1f))
+                TcButton("Remove", {
+                    confirmRemove = false
+                    remove()
+                }, Modifier.weight(1f), danger = true)
+            }
         }
     }
 }
-
-private data class GradleSnapshot(
-    val ready: Boolean,
-    val sdkReady: Boolean,
-    val bytes: Long,
-    val packages: List<String>,
-)
-
-private data class NativeSnapshot(
-    val ready: Boolean,
-    val ndkReady: Boolean,
-    val cmakeReady: Boolean,
-    val bytes: Long,
-    val gradleReady: Boolean,
-)
 
 @Composable
 internal fun NativeToolsPage(
@@ -1372,6 +1284,7 @@ internal fun NativeToolsPage(
     var removing by remember { mutableStateOf(false) }
     var progress by remember { mutableStateOf<ShellToolsStore.Progress?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
+    var menuOpen by remember { mutableStateOf(false) }
     var confirmRemove by remember { mutableStateOf(false) }
 
     suspend fun refresh() {
@@ -1422,197 +1335,325 @@ internal fun NativeToolsPage(
 
     LaunchedEffect(store) { refresh() }
 
-    SettingsPageScaffold(title = "Native tools", onBack = onBack) {
-        Text(
-            text = "Projects with C/C++ sources need the Android NDK and CMake. These are " +
-                "optional; projects without native code do not need them. Native projects " +
-                "build with Full Gradle, which is selected automatically once installed.",
-            color = c.mock.muted,
-            fontSize = 12.sp,
-            lineHeight = 18.sp,
-            fontFamily = Sans,
-        )
+    ToolchainScaffold(
+        title = "Native tools",
+        onBack = onBack,
+        subtitle = if (snapshot.ready) humanSize(snapshot.bytes) else null,
+        menu = { TcOverflowButton { menuOpen = true } },
+    ) {
+        // The explanation belongs with the page, not in a card of its own.
+        item {
+            TcHelpText(
+                "Projects with C/C++ sources need the Android NDK and CMake. They are " +
+                    "optional: projects without native code do not need them, and native " +
+                    "projects build with Full Gradle, which is picked automatically once it " +
+                    "is installed. Google ships desktop NDK binaries, so these come from " +
+                    "AndroidIDE-NDK instead of the SDK Manager.",
+            )
+        }
 
         when {
-            !loaded -> PageCard {
-                Text("Checking native tools…", color = c.mock.muted, fontSize = 13.sp, fontFamily = Sans)
-            }
-
-            installing -> PageCard {
-                val current = progress
-                Text(
-                    text = current?.message ?: "Preparing the download…",
-                    color = c.mock.text,
-                    fontSize = 13.sp,
-                    fontFamily = Sans,
-                )
-                val fraction = if (current != null && current.totalBytes > 0) {
-                    (current.doneBytes.toFloat() / current.totalBytes).coerceIn(0f, 1f)
-                } else {
-                    0f
-                }
-                Box(
-                    Modifier
-                        .fillMaxWidth()
-                        .height(8.dp)
-                        .clip(RoundedCornerShape(4.dp))
-                        .background(c.chipBg),
-                ) {
-                    Box(
+            !loaded -> item {
+                Spacer(Modifier.height(8.dp))
+                TcGroupCard {
+                    Row(
                         Modifier
-                            .fillMaxWidth(fraction)
-                            .height(8.dp)
-                            .clip(RoundedCornerShape(4.dp))
-                            .background(c.mock.accent),
-                    )
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 16.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        CcIcon("check", c.mock.muted, 20.dp)
+                        Text(
+                            text = "Checking native tools…",
+                            color = c.mock.muted,
+                            fontSize = 13.sp,
+                            fontFamily = Sans,
+                        )
+                    }
                 }
-                if (current != null && current.totalBytes > 0) {
-                    Text(
-                        text = "${humanSize(current.doneBytes)} of " +
-                            humanSize(current.totalBytes),
-                        color = c.mock.muted,
-                        fontSize = 12.sp,
-                        fontFamily = Sans,
-                    )
-                }
-                Text(
-                    text = "Keep CloseCode open. The NDK alone is about 540 MB to download " +
-                        "and more once unpacked.",
-                    color = c.mock.muted,
-                    fontSize = 11.sp,
-                    fontFamily = Sans,
-                )
             }
 
-            removing -> PageCard {
-                Text("Removing native tools…", color = c.mock.muted, fontSize = 13.sp, fontFamily = Sans)
+            installing -> item {
+                Spacer(Modifier.height(8.dp))
+                TcGroupCard {
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 16.dp),
+                    ) {
+                        val current = progress
+                        Text(
+                            text = current?.message ?: "Preparing the download…",
+                            color = c.mock.text,
+                            fontSize = 13.sp,
+                            fontFamily = Sans,
+                        )
+                        val fraction = if (current != null && current.totalBytes > 0) {
+                            (current.doneBytes.toFloat() / current.totalBytes).coerceIn(0f, 1f)
+                        } else {
+                            0f
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        Box(
+                            Modifier
+                                .fillMaxWidth()
+                                .height(8.dp)
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(c.mock.grayBg),
+                        ) {
+                            Box(
+                                Modifier
+                                    .fillMaxWidth(fraction)
+                                    .height(8.dp)
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .background(c.mock.accent),
+                            )
+                        }
+                        if (current != null && current.totalBytes > 0) {
+                            Spacer(Modifier.height(8.dp))
+                            Text(
+                                text = "${humanSize(current.doneBytes)} of " +
+                                    humanSize(current.totalBytes),
+                                color = c.mock.muted,
+                                fontSize = 12.sp,
+                                fontFamily = Sans,
+                            )
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            text = "Keep CloseCode open. The NDK alone is about 540 MB to " +
+                                "download and more once unpacked.",
+                            color = c.mock.muted,
+                            fontSize = 11.sp,
+                            fontFamily = Sans,
+                        )
+                    }
+                }
             }
 
-            snapshot.ready -> {
-                PageCard {
+            removing -> item {
+                Spacer(Modifier.height(8.dp))
+                TcGroupCard {
                     Text(
-                        text = "NDK and CMake installed",
-                        color = c.mock.green,
-                        fontSize = 14.sp,
-                        fontFamily = Sans,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                    Text(
-                        text = "${humanSize(snapshot.bytes)} on this phone",
+                        text = "Removing native tools…",
                         color = c.mock.muted,
                         fontSize = 13.sp,
                         fontFamily = Sans,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 16.dp),
                     )
-                    Text(
-                        text = "NDK ${store.manifest.ndk.version} · " +
-                            "CMake ${store.manifest.cmake.version}",
-                        color = c.mock.muted,
-                        fontSize = 12.sp,
-                        lineHeight = 18.sp,
-                        fontFamily = Sans,
-                    )
-                    Text(
-                        text = if (snapshot.gradleReady) {
-                            "Full Gradle is installed too. closecode build and the editor " +
-                                "use it for this project by default."
-                        } else {
-                            "Full Gradle is still missing. Install it to build native projects."
-                        },
-                        color = if (snapshot.gradleReady) c.mock.muted else c.mock.danger,
-                        fontSize = 12.sp,
-                        lineHeight = 18.sp,
-                        fontFamily = Sans,
-                    )
-                }
-                if (!snapshot.gradleReady) {
-                    PageCard {
-                        PageAction("Open Full Gradle") { onOpenGradle() }
-                    }
-                }
-                PageCard {
-                    PageAction("Remove native tools", danger = true) { confirmRemove = true }
                 }
             }
 
-            else -> PageCard {
-                Text(
-                    text = "Not installed",
-                    color = c.mock.text,
-                    fontSize = 14.sp,
-                    fontFamily = Sans,
-                    fontWeight = FontWeight.SemiBold,
-                )
-                Text(
-                    text = "NDK ${store.manifest.ndk.version} and CMake " +
-                        "${store.manifest.cmake.version} will be installed inside the " +
-                        "CloseCode SDK folder, where Full Gradle looks for them.",
-                    color = c.mock.muted,
-                    fontSize = 12.sp,
-                    lineHeight = 18.sp,
-                    fontFamily = Sans,
-                )
-                Text(
-                    text = "The NDK download is about 540 MB and the installed tools take " +
-                        "well over 1 GB. A Wi-Fi connection and free storage are recommended.",
-                    color = c.mock.muted,
-                    fontSize = 12.sp,
-                    lineHeight = 18.sp,
-                    fontFamily = Sans,
-                )
-                if (!snapshot.ndkReady && !snapshot.cmakeReady) {
-                    PageAction("Download NDK and CMake") { install() }
-                } else {
-                    PageAction("Finish native tools install") { install() }
+            snapshot.ready -> {
+                item {
+                    Spacer(Modifier.height(8.dp))
+                    TcGroupCard {
+                        TcToolRow(
+                            icon = "layers",
+                            tile = TcTile.Green,
+                            title = "NDK",
+                            subtitle = "NDK ${store.manifest.ndk.version} · on this phone",
+                        ) {
+                            TcStatusChip("Installed")
+                        }
+                        TcToolRow(
+                            icon = "cog",
+                            tile = TcTile.Green,
+                            title = "CMake",
+                            subtitle = "CMake ${store.manifest.cmake.version} · on this phone",
+                            showDivider = false,
+                        ) {
+                            TcStatusChip("Installed")
+                        }
+                    }
+                }
+                if (!snapshot.gradleReady) {
+                    item {
+                        Spacer(Modifier.height(6.dp))
+                        TcHelpText(
+                            "Full Gradle is not installed. Native projects need it before " +
+                                "they can build.",
+                        )
+                        Text(
+                            text = "Open Full Gradle",
+                            color = c.mock.accent,
+                            fontSize = 12.sp,
+                            fontFamily = Sans,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier
+                                .clickable(onClick = onOpenGradle)
+                                .padding(horizontal = 22.dp, vertical = 4.dp),
+                        )
+                    }
+                }
+            }
+
+            else -> {
+                item {
+                    Spacer(Modifier.height(8.dp))
+                    TcGroupCard {
+                        TcToolRow(
+                            icon = "layers",
+                            tile = if (snapshot.ndkReady) TcTile.Green else TcTile.Gray,
+                            title = "NDK",
+                            subtitle = if (snapshot.ndkReady) {
+                                "NDK ${store.manifest.ndk.version} · on this phone"
+                            } else {
+                                "NDK ${store.manifest.ndk.version} · not installed"
+                            },
+                        ) {
+                            if (snapshot.ndkReady) {
+                                TcStatusChip("Installed")
+                            } else {
+                                TcStatusChip("Missing", TcChipKind.Off)
+                            }
+                        }
+                        TcToolRow(
+                            icon = "cog",
+                            tile = if (snapshot.cmakeReady) TcTile.Green else TcTile.Gray,
+                            title = "CMake",
+                            subtitle = if (snapshot.cmakeReady) {
+                                "CMake ${store.manifest.cmake.version} · on this phone"
+                            } else {
+                                "CMake ${store.manifest.cmake.version} · not installed"
+                            },
+                            showDivider = false,
+                        ) {
+                            if (snapshot.cmakeReady) {
+                                TcStatusChip("Installed")
+                            } else {
+                                TcStatusChip("Missing", TcChipKind.Off)
+                            }
+                        }
+                    }
+                }
+                if (!snapshot.gradleReady) {
+                    item {
+                        Spacer(Modifier.height(6.dp))
+                        TcHelpText(
+                            "Full Gradle is not installed. Native projects need it before " +
+                                "they can build.",
+                        )
+                        Text(
+                            text = "Open Full Gradle",
+                            color = c.mock.accent,
+                            fontSize = 12.sp,
+                            fontFamily = Sans,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier
+                                .clickable(onClick = onOpenGradle)
+                                .padding(horizontal = 22.dp, vertical = 4.dp),
+                        )
+                    }
+                }
+                item {
+                    Spacer(Modifier.height(6.dp))
+                    TcHelpText(
+                        "The NDK download is about 540 MB and the installed tools take well " +
+                            "over 1 GB. A Wi-Fi connection and free storage are recommended. " +
+                            "The tools land in the CloseCode SDK folder, where Full Gradle " +
+                            "looks for them.",
+                    )
+                }
+                item {
+                    Spacer(Modifier.height(14.dp))
+                    TcButton(
+                        text = if (!snapshot.ndkReady && !snapshot.cmakeReady) {
+                            "Download NDK and CMake"
+                        } else {
+                            "Finish native tools install"
+                        },
+                        onClick = { install() },
+                        primary = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 22.dp),
+                    )
                 }
             }
         }
 
         error?.let { message ->
-            PageCard {
-                Text(
-                    text = message,
-                    color = c.mock.danger,
-                    fontSize = 13.sp,
-                    lineHeight = 19.sp,
-                    fontFamily = Sans,
-                )
-                if (!installing) PageAction("Try again") { install() }
-            }
-        }
-
-        if (confirmRemove) {
-            PageCard {
-                Text(
-                    text = "Remove the downloaded NDK and CMake? Projects and project files " +
-                        "are not touched. Native projects will stop building until reinstalled.",
-                    color = c.mock.text,
-                    fontSize = 13.sp,
-                    lineHeight = 19.sp,
-                    fontFamily = Sans,
-                )
-                if (removing) {
-                    Text("Removing…", color = c.mock.muted, fontSize = 12.sp, fontFamily = Sans)
-                } else {
-                    PageAction("Remove everything", danger = true) {
-                        confirmRemove = false
-                        remove()
+            item {
+                Spacer(Modifier.height(14.dp))
+                TcGroupCard {
+                    Column(Modifier.padding(horizontal = 16.dp, vertical = 14.dp)) {
+                        Text(
+                            text = message,
+                            color = c.mock.danger,
+                            fontSize = 13.sp,
+                            lineHeight = 19.sp,
+                            fontFamily = Sans,
+                        )
+                        if (!installing) {
+                            Spacer(Modifier.height(10.dp))
+                            TcButton("Try again", { install() })
+                        }
                     }
-                    PageAction("Cancel") { confirmRemove = false }
                 }
             }
         }
+    }
 
-        PageCard {
-            Text(
-                text = "The Android SDK Manager cannot install these packages: Google ships " +
-                    "desktop NDK binaries. CloseCode uses the Android-native NDK and CMake " +
-                    "builds from AndroidIDE-NDK.",
-                color = c.mock.muted,
-                fontSize = 11.sp,
-                lineHeight = 17.sp,
-                fontFamily = Sans,
+    if (menuOpen) {
+        TcSheet(onDismiss = { menuOpen = false }) {
+            TcSheetTitle(title = "Native tools", subtitle = "NDK and CMake on this phone")
+            TcMenuSheet(
+                title = "Actions",
+                actions = listOf(
+                    TcMenuAction(
+                        label = "Remove native tools",
+                        subtitle = "Deletes the downloaded NDK and CMake",
+                        danger = true,
+                        onClick = { confirmRemove = true },
+                    ),
+                ),
+                onDismiss = { menuOpen = false },
             )
         }
+    }
+
+    if (confirmRemove) {
+        CcPopup(
+            title = "Remove native tools?",
+            subtitle = "The downloaded NDK and CMake are deleted. Projects and project " +
+                "files are not touched. Native projects stop building until you reinstall.",
+            onDismiss = { confirmRemove = false },
+            actions = {
+                CcPopupButton("Cancel", onClick = { confirmRemove = false })
+                CcPopupButton(
+                    "Remove everything",
+                    style = PopupButtonStyle.Danger,
+                ) {
+                    confirmRemove = false
+                    remove()
+                }
+            },
+        ) {}
+    }
+}
+
+
+@Composable
+private fun ShellToolsMenu(
+    onDismiss: () -> Unit,
+    onRemove: () -> Unit,
+) {
+    TcSheet(onDismiss = onDismiss) {
+        TcSheetTitle(title = "Shell tools", subtitle = "Termux command pack on this phone")
+        TcMenuSheet(
+            title = "Actions",
+            actions = listOf(
+                TcMenuAction(
+                    label = "Remove shell tools",
+                    subtitle = "Deletes the downloaded command pack",
+                    danger = true,
+                    onClick = onRemove,
+                ),
+            ),
+            onDismiss = onDismiss,
+        )
     }
 }
 
@@ -1623,32 +1664,36 @@ internal fun OptionalPacksPage(
 ) {
     val context = LocalContext.current
     val c = LocalPageColors.current
-    val stores = remember(context) {
-        OptionalPacks.all.associate { pack -> pack.id to OptionalPacks.store(context, pack) }
+    val store = remember(context) {
+        OptionalPacks.store(context, OptionalPacks.bundle)
+    }
+    val manifest = remember(context) {
+        ShellToolsManifest.load(context, OptionalPacks.bundle.asset)
     }
     val scope = rememberCoroutineScope()
     var loaded by remember { mutableStateOf(false) }
-    var ready by remember { mutableStateOf(emptyMap<String, Boolean>()) }
-    var bytes by remember { mutableStateOf(emptyMap<String, Long>()) }
-    var active by remember { mutableStateOf<String?>(null) }
+    var ready by remember { mutableStateOf(false) }
+    var bytes by remember { mutableStateOf(0L) }
+    var packages by remember { mutableStateOf(emptyList<String>()) }
     var installing by remember { mutableStateOf(false) }
+    var removing by remember { mutableStateOf(false) }
     var progress by remember { mutableStateOf<ShellToolsStore.Progress?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
-    var confirmRemove by remember { mutableStateOf<String?>(null) }
+    var menuOpen by remember { mutableStateOf(false) }
+    var confirmRemove by remember { mutableStateOf(false) }
 
     suspend fun refresh() {
         val snapshot = withContext(Dispatchers.IO) {
-            stores.mapValues { (_, store) -> store.isReady() to store.installedBytes() }
+            Triple(store.isReady(), store.installedBytes(), store.installedPackages())
         }
-        ready = snapshot.mapValues { it.value.first }
-        bytes = snapshot.mapValues { it.value.second }
+        ready = snapshot.first
+        bytes = snapshot.second
+        packages = snapshot.third
         loaded = true
     }
 
-    fun install(pack: OptionalPack) {
-        if (active != null) return
-        val store = stores[pack.id] ?: return
-        active = pack.id
+    fun install() {
+        if (installing) return
         installing = true
         error = null
         progress = null
@@ -1658,136 +1703,239 @@ internal fun OptionalPacksPage(
             }
             installing = false
             progress = null
-            active = null
             refresh()
-            if (!result.ok) error = result.error ?: "The ${pack.label} did not install."
+            if (!result.ok) error = result.error ?: "The optional tools did not install."
             else onChanged()
         }
     }
 
-    fun remove(pack: OptionalPack) {
-        if (active != null) return
-        val store = stores[pack.id] ?: return
-        active = pack.id
-        installing = false
+    fun remove() {
+        if (removing) return
+        removing = true
         error = null
         scope.launch {
             val removed = withContext(Dispatchers.IO) { store.remove() }
-            active = null
+            removing = false
             refresh()
-            if (!removed) error = "The ${pack.label} could not be removed."
+            if (!removed) error = "The optional tools could not be removed."
             else onChanged()
         }
     }
 
-    LaunchedEffect(stores) { refresh() }
+    LaunchedEffect(store) { refresh() }
 
-    SettingsPageScaffold(title = "Optional packs", onBack = onBack) {
-        Text(
-            text = "Optional Termux packs install into CloseCode's private storage and use " +
-                "the same downloader, checksums and Remove action as the CLI: " +
-                "closecode setup --media, --go, --rust and the rest.",
-            color = c.mock.muted,
-            fontSize = 12.sp,
-            lineHeight = 18.sp,
-            fontFamily = Sans,
-        )
-        if (!loaded) {
-            PageCard {
-                Text("Checking packs…", color = c.mock.muted, fontSize = 13.sp, fontFamily = Sans)
-            }
+    ToolchainScaffold(
+        title = "Optional packs",
+        onBack = onBack,
+        menu = { TcOverflowButton { menuOpen = true } },
+    ) {
+        item {
+            TcHelpText(
+                "ffmpeg, sqlite3, ImageMagick and the language packs download together as " +
+                    "one bundle. It installs into CloseCode and can be removed any time.",
+            )
         }
-        OptionalPacks.all.forEach { pack ->
-            val store = stores[pack.id]
-            val isReady = ready[pack.id] == true
-            val isActive = active == pack.id
-            PageCard {
-                Text(
-                    text = pack.label,
-                    color = c.mock.text,
-                    fontSize = 14.sp,
-                    fontFamily = Sans,
-                    fontWeight = FontWeight.SemiBold,
-                )
-                Text(
-                    text = pack.description,
-                    color = c.mock.muted,
-                    fontSize = 12.sp,
-                    lineHeight = 18.sp,
-                    fontFamily = Sans,
-                )
-                Text(
-                    text = if (isReady) {
-                        "Installed · ${humanSize(bytes[pack.id] ?: 0L)} · Termux ${store?.version.orEmpty()}"
-                    } else {
-                        "Not installed · Termux ${store?.version.orEmpty()}"
-                    },
-                    color = if (isReady) c.mock.green else c.mock.muted,
-                    fontSize = 12.sp,
-                    lineHeight = 18.sp,
-                    fontFamily = Sans,
-                )
-                if (isActive && installing) {
-                    val current = progress
+
+        when {
+            !loaded -> item {
+                Spacer(Modifier.height(8.dp))
+                TcGroupCard {
                     Text(
-                        text = current?.message ?: "Preparing the download…",
-                        color = c.mock.text,
-                        fontSize = 12.sp,
+                        text = "Checking optional tools…",
+                        color = c.mock.muted,
+                        fontSize = 13.sp,
                         fontFamily = Sans,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 16.dp),
                     )
-                    val fraction = if (current != null && current.totalBytes > 0) {
-                        (current.doneBytes.toFloat() / current.totalBytes).coerceIn(0f, 1f)
-                    } else {
-                        0f
-                    }
-                    Box(
-                        Modifier
-                            .fillMaxWidth()
-                            .height(8.dp)
-                            .clip(RoundedCornerShape(4.dp))
-                            .background(c.chipBg),
-                    ) {
-                        Box(
-                            Modifier
-                                .fillMaxWidth(fraction)
-                                .height(8.dp)
-                                .clip(RoundedCornerShape(4.dp))
-                                .background(c.mock.accent),
-                        )
-                    }
-                } else if (active == null) {
-                    if (confirmRemove == pack.id) {
+                }
+            }
+
+            installing -> item {
+                Spacer(Modifier.height(8.dp))
+                TcGroupCard {
+                    Column(Modifier.padding(horizontal = 16.dp, vertical = 16.dp)) {
+                        val current = progress
                         Text(
-                            text = "Remove ${pack.label}? Projects and project files are not touched.",
+                            text = current?.message ?: "Preparing the download…",
                             color = c.mock.text,
-                            fontSize = 12.sp,
-                            lineHeight = 18.sp,
+                            fontSize = 13.sp,
                             fontFamily = Sans,
                         )
-                        PageAction("Remove ${pack.label}", danger = true) {
-                            confirmRemove = null
-                            remove(pack)
+                        val fraction = if (current != null && current.totalBytes > 0) {
+                            (current.doneBytes.toFloat() / current.totalBytes).coerceIn(0f, 1f)
+                        } else {
+                            0f
                         }
-                        PageAction("Cancel") { confirmRemove = null }
-                    } else if (isReady) {
-                        PageAction("Remove") { confirmRemove = pack.id }
-                    } else {
-                        PageAction("Install") { install(pack) }
+                        Spacer(Modifier.height(10.dp))
+                        Box(
+                            Modifier
+                                .fillMaxWidth()
+                                .height(8.dp)
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(c.mock.grayBg),
+                        ) {
+                            Box(
+                                Modifier
+                                    .fillMaxWidth(fraction)
+                                    .height(8.dp)
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .background(c.mock.accent),
+                            )
+                        }
+                        if (current != null && current.totalBytes > 0) {
+                            Spacer(Modifier.height(8.dp))
+                            Text(
+                                text = "${humanSize(current.doneBytes)} of " +
+                                    humanSize(current.totalBytes),
+                                color = c.mock.muted,
+                                fontSize = 12.sp,
+                                fontFamily = Sans,
+                            )
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            text = "Keep CloseCode open while the packages download.",
+                            color = c.mock.muted,
+                            fontSize = 11.sp,
+                            fontFamily = Sans,
+                        )
+                    }
+                }
+            }
+
+            removing -> item {
+                Spacer(Modifier.height(8.dp))
+                TcGroupCard {
+                    Text(
+                        text = "Removing optional tools…",
+                        color = c.mock.muted,
+                        fontSize = 13.sp,
+                        fontFamily = Sans,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 16.dp),
+                    )
+                }
+            }
+
+            ready -> {
+                item {
+                    Spacer(Modifier.height(8.dp))
+                    TcGroupCard {
+                        TcToolRow(
+                            icon = "preview",
+                            tile = TcTile.Green,
+                            title = "Optional tools",
+                            subtitle = "Installed · ${humanSize(bytes)} on this phone",
+                            showDivider = false,
+                        ) {
+                            TcStatusChip("Installed")
+                        }
+                    }
+                }
+                item {
+                    TcHelpText(
+                        if (packages.isEmpty()) {
+                            "New terminal tabs and OpenCode shells use these commands."
+                        } else {
+                            "Includes ${packages.size} packages. New terminal tabs and " +
+                                "OpenCode shells use them; reopen an existing shell to pick " +
+                                "them up."
+                        },
+                    )
+                }
+            }
+
+            else -> {
+                item {
+                    Spacer(Modifier.height(8.dp))
+                    TcGroupCard {
+                        TcToolRow(
+                            icon = "preview",
+                            tile = TcTile.Purple,
+                            title = "Optional tools",
+                            subtitle = "Not installed · ${manifest.roots.size} packages",
+                            showDivider = false,
+                        ) {
+                            TcPillButton("Install", primary = true) { install() }
+                        }
+                    }
+                }
+                item {
+                    TcHelpText(
+                        "Download size depends on the current Termux packages. A Wi-Fi " +
+                            "connection is recommended.",
+                    )
+                }
+                item {
+                    Spacer(Modifier.height(6.dp))
+                    TcButton(
+                        text = "Download optional tools",
+                        onClick = { install() },
+                        primary = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 22.dp),
+                    )
+                }
+            }
+        }
+
+        error?.let { message ->
+            item {
+                Spacer(Modifier.height(8.dp))
+                TcGroupCard {
+                    Column(Modifier.padding(horizontal = 16.dp, vertical = 14.dp)) {
+                        Text(
+                            text = message,
+                            color = c.mock.danger,
+                            fontSize = 13.sp,
+                            lineHeight = 19.sp,
+                            fontFamily = Sans,
+                        )
+                        if (!installing) {
+                            Spacer(Modifier.height(10.dp))
+                            TcButton("Try again", { install() })
+                        }
                     }
                 }
             }
         }
-        error?.let { message ->
-            PageCard {
-                Text(
-                    text = message,
-                    color = c.mock.danger,
-                    fontSize = 13.sp,
-                    lineHeight = 19.sp,
-                    fontFamily = Sans,
-                )
-            }
+    }
+
+    if (menuOpen) {
+        TcSheet(onDismiss = { menuOpen = false }) {
+            TcSheetTitle(title = "Optional tools", subtitle = "Media and language tools")
+            TcMenuSheet(
+                title = "Actions",
+                actions = listOf(
+                    TcMenuAction(
+                        label = "Remove optional tools",
+                        subtitle = "Deletes the downloaded bundle",
+                        danger = true,
+                        onClick = { confirmRemove = true },
+                    ),
+                ),
+                onDismiss = { menuOpen = false },
+            )
         }
+    }
+
+    if (confirmRemove) {
+        CcPopup(
+            title = "Remove optional tools?",
+            subtitle = "The downloaded bundle is deleted. Projects and project files are " +
+                "not touched.",
+            onDismiss = { confirmRemove = false },
+            actions = {
+                CcPopupButton("Cancel", onClick = { confirmRemove = false })
+                CcPopupButton(
+                    "Remove",
+                    style = PopupButtonStyle.Danger,
+                ) {
+                    confirmRemove = false
+                    remove()
+                }
+            },
+        ) {}
     }
 }
 
@@ -1813,6 +1961,8 @@ internal fun ShellToolsPage(
     var progress by remember { mutableStateOf<ShellToolsStore.Progress?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var confirmRemove by remember { mutableStateOf(false) }
+    var menuOpen by remember { mutableStateOf(false) }
+    var packagesOpen by remember { mutableStateOf(false) }
 
     suspend fun refresh() {
         val snapshot = withContext(Dispatchers.IO) {
@@ -1884,7 +2034,11 @@ internal fun ShellToolsPage(
 
     LaunchedEffect(store) { refresh() }
 
-    SettingsPageScaffold(title = "Shell tools", onBack = onBack) {
+    SettingsPageScaffold(
+        title = "Shell tools",
+        onBack = onBack,
+        menu = { TcOverflowButton { menuOpen = true } },
+    ) {
         Text(
             text = "Android's shell is real, but it only includes Android's own commands. " +
                 "This optional pack adds the Termux builds of git, curl, Python, Node, zip " +
@@ -1965,13 +2119,25 @@ internal fun ShellToolsPage(
                         fontFamily = Sans,
                     )
                     if (packages.isNotEmpty()) {
-                        Text(
-                            text = packages.joinToString(" · "),
-                            color = c.mock.muted,
-                            fontSize = 12.sp,
-                            lineHeight = 18.sp,
-                            fontFamily = Sans,
-                        )
+                        PageAction(
+                            label = if (packagesOpen) {
+                                "Hide ${packages.size} installed packages"
+                            } else {
+                                "Show ${packages.size} installed packages"
+                            },
+                        ) { packagesOpen = !packagesOpen }
+                        if (packagesOpen) {
+                            packages.forEach { name ->
+                                Text(
+                                    text = "· $name",
+                                    color = c.mock.muted,
+                                    fontSize = 12.sp,
+                                    lineHeight = 18.sp,
+                                    fontFamily = Sans,
+                                    modifier = Modifier.padding(start = 8.dp),
+                                )
+                            }
+                        }
                     }
                     Text(
                         text = "New terminal tabs and OpenCode shells use these commands. " +
@@ -1994,11 +2160,6 @@ internal fun ShellToolsPage(
                             fontFamily = Sans,
                         )
                         PageAction("Repair Python") { repairPython() }
-                    }
-                }
-                PageCard {
-                    PageAction("Remove shell tools", danger = true) {
-                        confirmRemove = true
                     }
                 }
             }
@@ -2078,6 +2239,13 @@ internal fun ShellToolsPage(
                 fontFamily = Sans,
             )
         }
+    }
+
+    if (menuOpen) {
+        ShellToolsMenu(
+            onDismiss = { menuOpen = false },
+            onRemove = { confirmRemove = true },
+        )
     }
 }
 

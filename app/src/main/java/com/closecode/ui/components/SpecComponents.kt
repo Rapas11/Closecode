@@ -114,11 +114,12 @@ fun HeaderAction(
     icon: String,
     label: String,
     enabled: Boolean = true,
+    modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
     val cc = LocalCcColors.current
     Box(
-        Modifier
+        modifier
             .size(38.dp)
             .clip(RoundedCornerShape(12.dp))
             .background(cc.field)

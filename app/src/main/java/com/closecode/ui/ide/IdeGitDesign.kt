@@ -133,6 +133,7 @@ internal fun GitPanelHeader(
     title: String,
     subtitle: String?,
     onRefresh: (() -> Unit)? = null,
+    onExpand: (() -> Unit)? = null,
 ) {
     val c = LocalPageColors.current
     val cc = com.closecode.ui.theme.LocalCcColors.current
@@ -163,6 +164,9 @@ internal fun GitPanelHeader(
                     modifier = Modifier.padding(top = 2.dp),
                 )
             }
+        }
+        if (onExpand != null) {
+            GitHeaderIconButton(CcIcons.External, "Open source control", onExpand)
         }
         if (onRefresh != null) {
             GitHeaderIconButton(CcIcons.Refresh, "Refresh", onRefresh, filled = true)
@@ -725,7 +729,6 @@ internal fun GitDiffLine(
     row: UnifiedRow,
     wrap: Boolean,
     hScroll: ScrollState,
-    minWidth: Dp,
     modifier: Modifier = Modifier,
 ) {
     val c = LocalPageColors.current
@@ -740,22 +743,19 @@ internal fun GitDiffLine(
         else -> c.mock.text2
     }
     val number = row.newNo ?: row.oldNo
-    val rowModifier = if (wrap) {
-        Modifier.fillMaxWidth()
-    } else {
-        Modifier
-            .horizontalScroll(hScroll)
-            .widthIn(min = minWidth)
-    }
     Box(
         modifier
             .fillMaxWidth()
             .background(background),
     ) {
         Row(
-            rowModifier.heightIn(min = 18.dp).padding(vertical = 1.dp),
+            Modifier
+                .fillMaxWidth()
+                .heightIn(min = 18.dp)
+                .padding(vertical = 1.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            // The line numbers and sign stay put; only the code scrolls sideways.
             Box(
                 Modifier
                     .width(34.dp)
@@ -783,16 +783,50 @@ internal fun GitDiffLine(
                     maxLines = 1,
                 )
             }
-            Text(
-                text = row.text,
-                color = foreground,
-                fontSize = 11.sp,
-                fontFamily = Mono,
-                lineHeight = 18.7.sp,
-                softWrap = wrap,
-                maxLines = if (wrap) Int.MAX_VALUE else 1,
-            )
+            Box(
+                Modifier
+                    .weight(1f)
+                    .then(if (wrap) Modifier else Modifier.horizontalScroll(hScroll)),
+            ) {
+                Text(
+                    text = row.text,
+                    color = foreground,
+                    fontSize = 11.sp,
+                    fontFamily = Mono,
+                    lineHeight = 18.7.sp,
+                    softWrap = wrap,
+                    maxLines = if (wrap) Int.MAX_VALUE else 1,
+                )
+            }
         }
+    }
+}
+
+@Composable
+internal fun GitDiffHunk(
+    title: String,
+    collapsed: Boolean,
+    onClick: () -> Unit,
+) {
+    val c = LocalPageColors.current
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .background(c.mock.rail)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        CcIcon(if (collapsed) CcIcons.ChevronRight else CcIcons.Down, c.mock.accent, 13.dp)
+        Text(
+            text = title,
+            color = c.mock.accent,
+            fontSize = 10.5.sp,
+            fontFamily = Mono,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 
@@ -802,12 +836,12 @@ internal fun GitDiffGap(
     onClick: () -> Unit,
     wrap: Boolean,
     hScroll: ScrollState,
-    minWidth: Dp,
 ) {
     val c = LocalPageColors.current
     Box(Modifier.fillMaxWidth().background(c.mock.card)) {
         Row(
-            (if (wrap) Modifier.fillMaxWidth() else Modifier.horizontalScroll(hScroll).widthIn(min = minWidth))
+            Modifier
+                .fillMaxWidth()
                 .height(30.dp)
                 .clickable(onClick = onClick)
                 .padding(horizontal = 10.dp),

@@ -68,7 +68,7 @@ class GitHubClientTest {
         assertEquals("POST_FORM", sent.method)
         assertEquals(GitHubClient.DEVICE_CODE_URL, sent.url)
         assertTrue(sent.body.contains("client_id=${GitHubClient.CLIENT_ID}"))
-        assertTrue(sent.body.contains("scope=repo read:user"))
+        assertTrue(sent.body.contains("scope=repo read:user workflow"))
     }
 
     @Test
@@ -136,6 +136,36 @@ class GitHubClientTest {
         }
         val user = GitHubClient(transport).currentUser("gho_secret").getOrThrow()
         assertEquals(GitHubUser("ada", "Ada Lovelace", "https://x/a.png"), user)
+    }
+
+    @Test
+    fun tokenScopesComeFromTheResponseHeader() {
+        val transport = FakeTransport().apply {
+            onGet = { _, _ ->
+                HttpResponse(
+                    200,
+                    """{"login":"ada"}""",
+                    mapOf("X-OAuth-Scopes" to "repo, read:user, workflow"),
+                )
+            }
+        }
+
+        val scopes = GitHubClient(transport).tokenScopes("gho_secret").getOrThrow()
+        assertTrue(scopes.known)
+        assertTrue(scopes.has("repo"))
+        assertTrue(scopes.has("read:user"))
+        assertTrue(scopes.has("workflow"))
+    }
+
+    @Test
+    fun aMissingScopeHeaderMeansUnknownNotNoPermissions() {
+        val transport = FakeTransport().apply {
+            onGet = { _, _ -> json(200, """{"login":"ada"}""") }
+        }
+
+        val scopes = GitHubClient(transport).tokenScopes("gho_secret").getOrThrow()
+        assertFalse(scopes.known)
+        assertTrue(scopes.values.isEmpty())
     }
 
     @Test

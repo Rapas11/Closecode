@@ -96,13 +96,15 @@ object AndroidProjectFiles {
         "fi\n" +
         "exit \"\$GRADLE_CODE\"\n"
 
+    const val GRADLEW_CLOSECODE = "gradlew.closecode"
+
     data class Result(val changed: List<String>)
 
     fun prepare(projectDir: File, sdkDir: File): Result {
         if (!isGradleAndroid(projectDir)) return Result(emptyList())
         val changed = mutableListOf<String>()
         if (ensureLocalProperties(projectDir, sdkDir)) changed += "local.properties"
-        if (ensureWrapper(projectDir)) changed += "gradlew"
+        ensureWrapper(projectDir)?.let { changed += it }
         return Result(changed)
     }
 
@@ -134,30 +136,42 @@ object AndroidProjectFiles {
         return true
     }
 
-    private fun ensureWrapper(projectDir: File): Boolean {
-        val file = File(projectDir, "gradlew")
-        val current = if (file.isFile) {
-            runCatching { file.readText() }.getOrNull()
+    /**
+     * The project's own `gradlew` is never replaced. A desktop or custom wrapper is exactly what
+     * CI and the user's desktop expect, so the phone shim goes beside it as `gradlew.closecode`.
+     * Only a repository CloseCode created itself is updated in place.
+     */
+    private fun ensureWrapper(projectDir: File): String? {
+        val wrapper = File(projectDir, "gradlew")
+        val current = if (wrapper.isFile) {
+            runCatching { wrapper.readText() }.getOrNull()
         } else {
             null
         }
-        val generatedDesktopWrapper = current != null &&
-            (current.contains("org.gradle.wrapper.GradleWrapperMain") ||
-                current.lineSequence().firstOrNull()?.contains("/usr/bin/env") == true)
-        val generatedCloseCodeWrapper = current != null &&
-            current.contains(
-                "Gradle is not installed. Open Settings > Build and Toolchain > Full Gradle.",
-            )
-        if (current == null || generatedDesktopWrapper || generatedCloseCodeWrapper) {
-            if (current == GRADLEW && file.canExecute()) return false
-            file.writeText(GRADLEW)
-            file.setExecutable(true, false)
-            return true
+        val closeCodeWrapper = current != null &&
+            (current.contains("CloseCode shim") ||
+                current.contains(
+                    "Gradle is not installed. Open Settings > Build and Toolchain > Full Gradle.",
+                ))
+        if (current == null || closeCodeWrapper) {
+            if (current == GRADLEW && wrapper.canExecute()) return null
+            wrapper.writeText(GRADLEW)
+            wrapper.setExecutable(true, false)
+            return "gradlew"
         }
-        if (!file.canExecute()) {
-            file.setExecutable(true, false)
-            return true
+        return writeCloseCodeWrapper(projectDir)
+    }
+
+    private fun writeCloseCodeWrapper(projectDir: File): String? {
+        val helper = File(projectDir, GRADLEW_CLOSECODE)
+        val current = if (helper.isFile) {
+            runCatching { helper.readText() }.getOrNull()
+        } else {
+            null
         }
-        return false
+        if (current == GRADLEW && helper.canExecute()) return null
+        helper.writeText(GRADLEW)
+        helper.setExecutable(true, false)
+        return GRADLEW_CLOSECODE
     }
 }

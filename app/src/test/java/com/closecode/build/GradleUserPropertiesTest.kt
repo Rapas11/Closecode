@@ -26,6 +26,9 @@ class GradleUserPropertiesTest {
         val text = File(home, "gradle.properties").readText()
         assertTrue(text.contains("${GradleUserProperties.AAPT2_KEY}=${aapt2.absolutePath}"))
         assertTrue(text.contains("${GradleUserProperties.JAVA_HOME_KEY}=${javaHome.absolutePath}"))
+        assertTrue(text.contains("${GradleUserProperties.PARALLEL_KEY}=true"))
+        assertTrue(text.contains("${GradleUserProperties.CACHING_KEY}=true"))
+        assertTrue(text.contains("${GradleUserProperties.KOTLIN_STRATEGY_KEY}=in-process"))
     }
 
     @Test
@@ -48,13 +51,38 @@ class GradleUserPropertiesTest {
         assertFalse("/old/aapt2" in text)
         assertFalse("/duplicate/aapt2" in text)
         assertEquals(1, text.lines().count { it.startsWith("${GradleUserProperties.AAPT2_KEY}=") })
+        assertEquals(1, text.lines().count { it.startsWith("${GradleUserProperties.PARALLEL_KEY}=") })
+        assertTrue("${GradleUserProperties.CACHING_KEY}=true" in text)
+        assertTrue("${GradleUserProperties.KOTLIN_STRATEGY_KEY}=in-process" in text)
     }
 
     @Test
-    fun doesNothingWithoutARealAapt2OrJdk() {
+    fun speedDefaultsAreWrittenWithoutARealAapt2OrJdk() {
         val home = tmp.newFolder("gradle-home")
 
+        assertTrue(GradleUserProperties.ensure(home, null, null))
+
+        val text = File(home, "gradle.properties").readText()
+        assertTrue("${GradleUserProperties.PARALLEL_KEY}=true" in text)
+        assertTrue("${GradleUserProperties.CACHING_KEY}=true" in text)
+        assertTrue("${GradleUserProperties.KOTLIN_STRATEGY_KEY}=in-process" in text)
+        assertFalse(GradleUserProperties.AAPT2_KEY in text)
+        assertFalse(GradleUserProperties.JAVA_HOME_KEY in text)
+    }
+
+    @Test
+    fun customSpeedValuesArePreserved() {
+        val home = tmp.newFolder("gradle-home")
+        File(home, "gradle.properties").writeText(
+            "${GradleUserProperties.PARALLEL_KEY}=false\n" +
+                "${GradleUserProperties.CACHING_KEY}=false\n" +
+                "${GradleUserProperties.KOTLIN_STRATEGY_KEY}=daemon\n",
+        )
+
         assertFalse(GradleUserProperties.ensure(home, null, null))
-        assertFalse(File(home, "gradle.properties").exists())
+        val text = File(home, "gradle.properties").readText()
+        assertTrue("${GradleUserProperties.PARALLEL_KEY}=false" in text)
+        assertTrue("${GradleUserProperties.CACHING_KEY}=false" in text)
+        assertTrue("${GradleUserProperties.KOTLIN_STRATEGY_KEY}=daemon" in text)
     }
 }

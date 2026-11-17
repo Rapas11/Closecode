@@ -50,13 +50,15 @@ fun ConfigForm(
     webProject: Boolean,
     modifier: Modifier = Modifier,
     packageError: String? = null,
+    /** The name the project name suggests, shown under the package field. */
+    packageHint: String? = null,
 ) {
     val c = LocalPageColors.current
     Column(
         modifier
             .fillMaxWidth()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 22.dp, vertical = 18.dp),
+            .padding(start = 22.dp, end = 22.dp, top = 18.dp, bottom = 28.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         if (!webProject) {
@@ -67,6 +69,15 @@ fun ConfigForm(
                 error = packageError,
                 hint = "com.yourname.app",
             )
+            if (packageHint != null && config.packageName.isBlank()) {
+                Text(
+                    text = "Suggested: $packageHint — leave it empty and the app makes one " +
+                        "that cannot clash with another project.",
+                    color = c.mock.muted,
+                    fontSize = 11.sp,
+                    fontFamily = Sans,
+                )
+            }
             ConfigDropdown(
                 label = "Language",
                 value = config.language,

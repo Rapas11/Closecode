@@ -74,6 +74,7 @@ fun ProjectSetupScreen(
     var checking by remember(project.slug) { mutableStateOf(true) }
     var checkError by remember(project.slug) { mutableStateOf<String?>(null) }
     var opened by remember(project.slug) { mutableStateOf(false) }
+    var autoStarted by remember(project.slug) { mutableStateOf(false) }
 
     val notificationPermission = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
@@ -134,6 +135,24 @@ fun ProjectSetupScreen(
     val missing = current?.missing.orEmpty()
     val toolsReady = current?.tools != null
     val download = buildState as? ToolchainState.Downloading
+
+    // Setup downloads what is missing on its own, so creating a project is one action. A
+    // failure, a pause or a cancel is the user's decision and is never overridden.
+    LaunchedEffect(current, buildState) {
+        if (autoStarted) return@LaunchedEffect
+        val pending = current != null && current.tools == null && current.missing.isNotEmpty()
+        if (!pending) return@LaunchedEffect
+        when (buildState) {
+            is ToolchainState.Downloading,
+            is ToolchainState.WaitingForWifi,
+            is ToolchainState.Failed,
+            -> Unit
+            else -> {
+                autoStarted = true
+                startDownload()
+            }
+        }
+    }
 
     Column(
         Modifier

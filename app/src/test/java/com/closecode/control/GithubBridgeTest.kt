@@ -8,14 +8,14 @@ import org.junit.Assume.assumeTrue
 import org.junit.Test
 
 /**
- * `closecode github push|pull` talks to the remote from inside the app process. The token is
+ * `closecode github push|pull|status` talks to the remote from inside the app process. The token is
  * handed to the client it belongs to and is never printed, logged or put into the shell.
  */
 class GithubBridgeTest {
 
     @Test
-    fun theVerbsArePushAndPull() {
-        assertEquals(setOf("push", "pull"), CloseCodeControl.GITHUB_ACTIONS)
+    fun theVerbsArePushPullAndStatus() {
+        assertEquals(setOf("push", "pull", "status"), CloseCodeControl.GITHUB_ACTIONS)
     }
 
     @Test
@@ -26,7 +26,8 @@ class GithubBridgeTest {
     }
 
     @Test
-    fun theUsageNamesTheForceFlag() {
+    fun theUsageNamesStatusAndTheForceFlag() {
+        assertTrue(CloseCodeControl.GITHUB_USAGE.contains("status"))
         assertTrue(CloseCodeControl.GITHUB_USAGE.contains("--force"))
     }
 

@@ -14,21 +14,21 @@ class AndroidProjectFilesTest {
     val tmp = TemporaryFolder()
 
     @Test
-    fun aPcProjectGetsThePhoneWrapperAndSdkPath() {
+    fun aPcProjectKeepsItsWrapperAndGetsThePhoneWrapperBesideIt() {
         val project = tmp.newFolder("app")
         File(project, "app/build.gradle.kts").apply {
             parentFile?.mkdirs()
             writeText("plugins { id(\"com.android.application\") }\n")
         }
-        File(project, "gradlew").writeText(
-            "#!/usr/bin/env sh\n# org.gradle.wrapper.GradleWrapperMain\n",
-        )
+        val desktopWrapper = "#!/usr/bin/env sh\n# org.gradle.wrapper.GradleWrapperMain\n"
+        File(project, "gradlew").writeText(desktopWrapper)
 
         val result = AndroidProjectFiles.prepare(project, File("/files/sdk"))
 
-        val wrapper = File(project, "gradlew")
-        assertTrue(result.changed.contains("gradlew"))
+        assertEquals(desktopWrapper, File(project, "gradlew").readText())
+        assertTrue(result.changed.contains(AndroidProjectFiles.GRADLEW_CLOSECODE))
         assertTrue(result.changed.contains("local.properties"))
+        val wrapper = File(project, AndroidProjectFiles.GRADLEW_CLOSECODE)
         assertTrue(wrapper.readText().startsWith("#!/system/bin/sh\n"))
         assertFalse(wrapper.readText().contains("/usr/bin/env"))
         assertTrue(wrapper.readText().contains("command -v gradle"))
@@ -107,7 +107,7 @@ class AndroidProjectFilesTest {
     }
 
     @Test
-    fun aCustomWrapperIsNotOverwritten() {
+    fun aCustomWrapperIsNotOverwrittenAndThePhoneWrapperIsAdded() {
         val project = tmp.newFolder("app")
         File(project, "app/build.gradle.kts").apply {
             parentFile?.mkdirs()
@@ -118,6 +118,10 @@ class AndroidProjectFilesTest {
         AndroidProjectFiles.prepare(project, File("/files/sdk"))
 
         assertEquals("#!/system/bin/sh\necho custom\n", File(project, "gradlew").readText())
+        assertEquals(
+            AndroidProjectFiles.GRADLEW,
+            File(project, AndroidProjectFiles.GRADLEW_CLOSECODE).readText(),
+        )
     }
 
     @Test

@@ -228,8 +228,9 @@ internal object ProjectDescription {
             addProperty("check", "closecode check — static project checks, no build")
             addProperty(
                 "github",
-                "closecode github push|pull — publish to GitHub or take what came back; " +
-                    "uses the app's own signed-in token and is never exposed to the shell.",
+                "closecode github push|pull|status — publish to GitHub, take what came back, " +
+                    "or show the account and permissions; uses the app's own signed-in token " +
+                    "and is never exposed to the shell.",
             )
         })
     }

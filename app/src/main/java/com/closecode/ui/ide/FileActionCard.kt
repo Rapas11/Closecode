@@ -78,9 +78,15 @@ fun FileActionCard(
     onRename: (target: FileCardTarget, newName: String) -> String?,
     onDuplicate: (target: FileCardTarget) -> Unit,
     onDelete: (target: FileCardTarget) -> Unit,
+    onUploadImage: (target: FileCardTarget) -> Unit = {},
     onDismiss: () -> Unit,
+    /** The header buttons open straight into the name field; a row long-press opens the menu. */
+    initialMode: FileCardMode = FileCardMode.Menu,
 ) {
-    var mode by remember { mutableStateOf(FileCardMode.Menu) }
+    var mode by remember(target, initialMode) { mutableStateOf(initialMode) }
+    val cancelForm = {
+        if (initialMode == FileCardMode.Menu) mode = FileCardMode.Menu else onDismiss()
+    }
     val cc = LocalCcColors.current
     val density = LocalDensity.current
     val imeBottom = WindowInsets.ime.getBottom(density)
@@ -118,6 +124,7 @@ fun FileActionCard(
                         onNewFolder = { mode = FileCardMode.NewFolder },
                         onRename = { mode = FileCardMode.Rename },
                         onDuplicate = { onDuplicate(target); onDismiss() },
+                        onUploadImage = { onUploadImage(target); onDismiss() },
                         onDelete = { mode = FileCardMode.ConfirmDelete },
                     )
 
@@ -125,7 +132,7 @@ fun FileActionCard(
                         title = "New file",
                         initial = "",
                         action = "Create",
-                        onCancel = { mode = FileCardMode.Menu },
+                        onCancel = cancelForm,
                     ) { name ->
                         onCreateFile(target, name).also { if (it == null) onDismiss() }
                     }
@@ -134,7 +141,7 @@ fun FileActionCard(
                         title = "New folder",
                         initial = "",
                         action = "Create",
-                        onCancel = { mode = FileCardMode.Menu },
+                        onCancel = cancelForm,
                     ) { name ->
                         onCreateFolder(target, name).also { if (it == null) onDismiss() }
                     }
@@ -187,12 +194,14 @@ private fun MenuItems(
     onNewFolder: () -> Unit,
     onRename: () -> Unit,
     onDuplicate: () -> Unit,
+    onUploadImage: () -> Unit,
     onDelete: () -> Unit,
 ) {
     val cc = LocalCcColors.current
     Column(Modifier.padding(vertical = 6.dp)) {
         MenuRow("plus", "New file", cc.text2, onNewFile)
         MenuRow("folder", "New folder", cc.text2, onNewFolder)
+        MenuRow("down", "Upload image", cc.text2, onUploadImage)
         MenuRow("edit", "Rename", cc.text2, onRename)
         MenuRow("copy", "Duplicate", cc.text2, onDuplicate)
         Box(Modifier.fillMaxWidth().height(1.dp).background(cc.border))

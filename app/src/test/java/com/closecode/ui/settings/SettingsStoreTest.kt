@@ -234,11 +234,13 @@ class SettingsStoreTest {
     }
 
     @Test
-    fun theScreenIsElevenSectionsAndSixtySevenRows() {
+    fun theScreenIsTwelveSectionsAndSixtySevenRows() {
         val sections = sections(SettingsLive())
         val count = sections.flatMap { it.groups.flatMap { it.rows } }.size
         println("SECTIONS: ${sections.size}, ROWS: $count")
-        assertEquals(11, sections.size)
+        // The Build settings page is its own section now; it carries its rows in the screen
+        // itself, so the row count does not change.
+        assertEquals(12, sections.size)
         assertEquals(67, rowCount())
     }
 

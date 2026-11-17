@@ -11,9 +11,9 @@ plugins {
 // The build number is raised for every APK handed to the user. The More sheet, every log
 // and every report print it beside the version name and the short commit, so whichever
 // APK is installed says which one it is. ("unknown" only when git is not reachable.)
-val closecodeBuild = 93
+val closecodeBuild = 99
 // The last number in the user-facing version is the passing test count at build time.
-val closecodeTests = 1663
+val closecodeTests = 1765
 val closecodeGitCommit: String = runCatching {
     providers.exec { commandLine("git", "rev-parse", "--short", "HEAD") }
         .standardOutput.asText.get().trim()
@@ -412,6 +412,36 @@ fun displayTypeName(jvmType: String): String {
         }
     }
 }
+
+// D8: the version's last number must describe the tests that actually ran. This task reads the
+// JUnit XML from testDebugUnitTest and fails when the hand-maintained constant has drifted.
+val checkTestCount = tasks.register("checkTestCount") {
+    group = "verification"
+    description = "Fails when closecodeTests disagrees with the JUnit test total."
+    dependsOn("testDebugUnitTest")
+    doLast {
+        val results = layout.buildDirectory.dir("test-results/testDebugUnitTest")
+            .get().asFile
+        val files = results.listFiles { file -> file.isFile && file.extension == "xml" }
+            ?.toList().orEmpty()
+        if (files.isEmpty()) {
+            throw GradleException("No JUnit XML under ${results.absolutePath}.")
+        }
+        val total = files.sumOf { file ->
+            val document = javax.xml.parsers.DocumentBuilderFactory.newInstance()
+                .newDocumentBuilder()
+                .parse(file)
+            document.documentElement.getAttribute("tests").toIntOrNull() ?: 0
+        }
+        if (total != closecodeTests) {
+            throw GradleException(
+                "closecodeTests is $closecodeTests but JUnit ran $total tests. " +
+                    "Update closecodeTests in app/build.gradle.kts.",
+            )
+        }
+    }
+}
+tasks.named("check") { dependsOn(checkTestCount) }
 
 tasks.withType<Test>().configureEach {
     dependsOn(generateAndroidApiIndex)

@@ -28,6 +28,10 @@ import kotlinx.coroutines.runBlocking
 object DeviceTools {
 
     private const val DEFAULT_APK = "build/outputs/apk/debug/app-debug.apk"
+    private const val FOREGROUND_TIMEOUT_MS = 2_000L
+    private const val FOREGROUND_POLL_MS = 100L
+    private const val INPUT_FOREGROUND_TIMEOUT_MS = 500L
+    private const val TAP_RETRY_DELAY_MS = 150L
 
     /**
      * Installs an APK.
@@ -214,12 +218,34 @@ object DeviceTools {
         }
     }
 
-    fun ui(arguments: List<String>): JsonObject {
+    fun ui(arguments: List<String>, expectedPackage: String? = null): JsonObject {
         val service = CloseCodeAccessibilityService.current()
             ?: return error("Enable CloseCode in Settings > Accessibility, then try again.")
                 .apply { addProperty("needsAccessibility", true) }
         val action = arguments.firstOrNull()?.lowercase(Locale.US) ?: "dump"
         val rest = arguments.drop(1)
+        val expected = expectedPackage?.takeIf { it.isNotBlank() }
+        val foreground = if (expected != null) {
+            awaitForeground(
+                timeoutMs = FOREGROUND_TIMEOUT_MS,
+                expected = expected,
+                pollMs = FOREGROUND_POLL_MS,
+                foreground = { service.foregroundPackage() },
+            )
+        } else {
+            service.foregroundPackage()
+        }
+        if (expected != null && foreground != expected) {
+            return error(
+                "$expected is not in the foreground (currently ${foreground?.ifBlank { "unknown" } ?: "unknown"}).",
+            ).apply {
+                addProperty("code", "wrong_package")
+                addProperty("action", action)
+                addProperty("expected", expected)
+                addProperty("foreground", foreground.orEmpty())
+                addProperty("remedy", "Run closecode apps launch $expected, wait, then retry.")
+            }
+        }
         AutomationStatus.begin("ui $action")
         return try {
             when (action) {
@@ -234,17 +260,33 @@ object DeviceTools {
             "tap" -> {
                 val selector = UiSelector.parse(rest)
                     ?: return error("Use: ui tap --text TEXT|--id ID|--desc DESC [--index N]")
-                val node = service.find(selector)
-                    ?: return error("No visible node matched.")
-                        .apply { addProperty("foreground", service.foregroundPackage().orEmpty()) }
-                val done = runBlocking { service.tap(selector) }
-                if (done) {
+                val result = runBlocking {
+                    tapWithRetry(
+                        find = {
+                            val current = service.foregroundPackage()
+                            if (expected == null || current == expected) service.find(selector) else null
+                        },
+                        tap = { node -> service.tap(node) },
+                        retryDelayMs = TAP_RETRY_DELAY_MS,
+                    )
+                }
+                val node = result.value?.let { found ->
+                    runCatching { service.describe(found) }.getOrNull()
+                }
+                if (result.tapped) {
                     ok().apply {
                         addProperty("action", "tap")
-                        add("node", nodeJson(service.describe(node)))
+                        addProperty("attempts", result.attempts)
+                        addProperty("foreground", service.foregroundPackage().orEmpty())
+                        node?.let { add("node", nodeJson(it)) }
                     }
                 } else {
-                    error("Tap was refused.")
+                    error(if (node == null) "No visible node matched." else "Tap was refused.").apply {
+                        addProperty("action", "tap")
+                        addProperty("attempts", result.attempts)
+                        addProperty("foreground", service.foregroundPackage().orEmpty())
+                        node?.let { add("node", nodeJson(it)) }
+                    }
                 }
             }
             "wait" -> {
@@ -450,8 +492,33 @@ object DeviceTools {
                 if (x == null || y == null || !x.isFinite() || !y.isFinite()) {
                     return error("Use: input tap X Y")
                 }
-                val done = runBlocking { service.tap(x, y) }
-                if (done) ok().apply { addProperty("action", action) } else error("Tap was refused.")
+                awaitForeground(
+                    timeoutMs = INPUT_FOREGROUND_TIMEOUT_MS,
+                    pollMs = FOREGROUND_POLL_MS,
+                    foreground = { service.foregroundPackage() },
+                )
+                val result = runBlocking {
+                    tapWithRetry(
+                        find = {
+                            if (service.foregroundPackage().isNullOrBlank()) null else Unit
+                        },
+                        tap = { service.tap(x, y) },
+                        retryDelayMs = TAP_RETRY_DELAY_MS,
+                    )
+                }
+                if (result.tapped) {
+                    ok().apply {
+                        addProperty("action", action)
+                        addProperty("attempts", result.attempts)
+                        addProperty("foreground", service.foregroundPackage().orEmpty())
+                    }
+                } else {
+                    error("Tap was refused.").apply {
+                        addProperty("action", action)
+                        addProperty("attempts", result.attempts)
+                        addProperty("foreground", service.foregroundPackage().orEmpty())
+                    }
+                }
             }
             "swipe" -> {
                 val x1 = arguments.getOrNull(1)?.toFloatOrNull()

@@ -11,6 +11,36 @@ import java.io.File
  */
 object ShellEnvironment {
 
+    private val SYSTEM_ENVIRONMENT_KEYS = listOf(
+        "PATH",
+        "ANDROID_ROOT",
+        "ANDROID_DATA",
+        "ANDROID_RUNTIME_ROOT",
+        "ANDROID_TZDATA_ROOT",
+        "ANDROID_ART_ROOT",
+        "ANDROID_I18N_ROOT",
+        "ANDROID_CONSCRYPT_ROOT",
+        "ANDROID_STORAGE",
+        "BOOTCLASSPATH",
+        "DEX2OATBOOTCLASSPATH",
+        "SYSTEMSERVERCLASSPATH",
+        "EXTERNAL_STORAGE",
+        "ASEC_MOUNTPOINT",
+    )
+
+    private val SYSTEM_ENVIRONMENT_FALLBACKS = mapOf(
+        "ANDROID_ROOT" to "/system",
+        "ANDROID_DATA" to "/data",
+        "ANDROID_RUNTIME_ROOT" to "/apex/com.android.runtime",
+        "ANDROID_TZDATA_ROOT" to "/apex/com.android.tzdata",
+        "ANDROID_ART_ROOT" to "/apex/com.android.art",
+        "ANDROID_I18N_ROOT" to "/apex/com.android.i18n",
+        "ANDROID_CONSCRYPT_ROOT" to "/apex/com.android.conscrypt",
+        "ANDROID_STORAGE" to "/storage",
+        "EXTERNAL_STORAGE" to "/sdcard",
+        "ASEC_MOUNTPOINT" to "/mnt/asec",
+    )
+
     data class Paths(
         val dataDir: File,
         val filesDir: File,
@@ -85,11 +115,30 @@ object ShellEnvironment {
         return map
     }
 
+    /**
+     * Android's `pm`, `am` and `content` are small `app_process` launchers: they need the
+     * runtime variables the app itself inherited. `exec` clears the builder environment, so
+     * without this copy those commands fail even though `/system/bin` is on PATH.
+     */
+    internal fun applySystemEnvironment(
+        environment: MutableMap<String, String>,
+        source: Map<String, String> = System.getenv(),
+    ) {
+        for (key in SYSTEM_ENVIRONMENT_KEYS) {
+            if (environment.containsKey(key)) continue
+            val value = source[key]?.takeIf { it.isNotBlank() }
+                ?: SYSTEM_ENVIRONMENT_FALLBACKS[key]
+                ?: continue
+            environment[key] = value
+        }
+    }
+
     fun apply(
         environment: MutableMap<String, String>,
         paths: Paths,
         home: File,
     ) {
+        applySystemEnvironment(environment)
         val shell = paths.shellTools.takeIf { File(it, "bin/sh").exists() }
         val media = paths.mediaTools.takeIf { File(it, "bin").isDirectory }
         val go = paths.goTools.takeIf { File(it, "bin/go").isFile }
@@ -117,8 +166,12 @@ object ShellEnvironment {
             gradleBin?.let { add(it.absolutePath) }
             add("/system/bin")
             add("/system/xbin")
-            add(environment["PATH"].orEmpty().ifBlank { "/usr/bin:/bin" })
-        }.filter { it.isNotBlank() }.joinToString(":")
+            addAll(
+                environment["PATH"].orEmpty()
+                    .ifBlank { "/usr/bin:/bin" }
+                    .split(':'),
+            )
+        }.filter { it.isNotBlank() }.distinct().joinToString(":")
         environment["PATH"] = path
         environment["HOME"] = home.absolutePath
         environment["TMPDIR"] = (shell?.let { File(it, "tmp") }

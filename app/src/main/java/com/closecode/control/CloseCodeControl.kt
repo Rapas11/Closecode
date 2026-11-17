@@ -33,11 +33,13 @@ import com.closecode.tools.JdkStore
 import com.closecode.tools.ShellToolsManifest
 import com.closecode.tools.ShellToolsStore
 import com.closecode.ui.git.GitService
+import com.closecode.ui.github.GitHubClient
 import com.closecode.ui.github.GitHubRemote
 import com.closecode.ui.github.TokenStore
 import com.closecode.ui.project.ProjectRepository
 import com.closecode.ui.settings.SettingsStore
 import com.closecode.ui.settings.SharedPreferencesKeyValueStore
+import com.google.gson.JsonArray
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import java.io.BufferedOutputStream
@@ -354,18 +356,7 @@ object CloseCodeControl {
         } else {
             arguments
         }
-        if (packageName != null) {
-            val foreground = com.closecode.device.CloseCodeAccessibilityService.current()
-                ?.foregroundPackage()
-            if (foreground != null && foreground != packageName) {
-                return CommandEnvelope.failed(
-                    "$packageName is not in the foreground (currently ${foreground.ifBlank { "unknown" }}).",
-                    code = "wrong_package",
-                    remedy = "Run closecode apps launch $packageName, wait, then retry.",
-                )
-            }
-        }
-        return DeviceTools.ui(cleaned)
+        return DeviceTools.ui(cleaned, expectedPackage = packageName)
     }
 
     private fun testUi(context: Context, request: JsonObject): JsonObject {
@@ -581,18 +572,26 @@ object CloseCodeControl {
             cwd = string(request, "cwd"),
             slug = string(request, "project"),
         )
-        if (project == null) {
-            sendRaw(output, "closecode: run this from a registered project folder.\n", 1)
-            return
-        }
+        val workDir = project?.directory ?: toolWorkDir(
+            string(request, "cwd"),
+            File(context.filesDir, "tool-work").apply { mkdirs() },
+        )
         val result = runCatching {
-            ToolBridge.run(context, name, arguments.drop(1), project.directory)
+            ToolBridge.run(context, name, arguments.drop(1), workDir)
         }.getOrElse { error ->
             ToolBridge.Result(1, error.message ?: error.javaClass.simpleName)
         }
         val text = result.output + if (result.output.endsWith("\n")) "" else "\n"
         sendRaw(output, text, result.code)
     }
+
+    /** A tool outside a project still needs a real folder, preferably the one it was run in. */
+    internal fun toolWorkDir(cwd: String?, fallback: File): File =
+        cwd?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?.let { File(it) }
+            ?.takeIf { it.isDirectory }
+            ?: fallback
 
     private fun sendRaw(output: OutputStream, text: String, code: Int): Boolean =
         synchronized(output) {
@@ -1386,9 +1385,9 @@ object CloseCodeControl {
     )
 
     /** The GitHub verbs `closecode github` accepts; anything else is answered with the usage. */
-    internal val GITHUB_ACTIONS = setOf("push", "pull")
+    internal val GITHUB_ACTIONS = setOf("push", "pull", "status")
 
-    internal const val GITHUB_USAGE = "usage: closecode github push|pull [--force]"
+    internal const val GITHUB_USAGE = "usage: closecode github push|pull|status [--force]"
 
     /**
      * Publishes a project to GitHub, or takes what came back.
@@ -1401,14 +1400,15 @@ object CloseCodeControl {
         val arguments = args(request)
         val action = arguments.firstOrNull().orEmpty()
         if (action !in GITHUB_ACTIONS) return error(GITHUB_USAGE)
+        val token = TokenStore(context).read()
+            ?: return error("GitHub is not signed in. Sign in from CloseCode's GitHub screen, then try again.")
+        if (action == "status") return githubStatus(token)
         val force = arguments.drop(1).any { it.matches(Regex("(--)?force", RegexOption.IGNORE_CASE)) }
         val project = resolveProject(
             context,
             cwd = string(request, "cwd"),
             slug = string(request, "project"),
         ) ?: return error("Run closecode from a registered project folder.")
-        val token = TokenStore(context).read()
-            ?: return error("GitHub is not signed in. Sign in from CloseCode's GitHub screen, then try again.")
         val remote = GitHubRemote(project.directory)
         if (remote.originUrl() == null) {
             return error("This project is not linked to GitHub yet. Link it in the GitHub panel first.")
@@ -1438,6 +1438,35 @@ object CloseCodeControl {
             },
             onFailure = { failure -> error(failure.message ?: failure.javaClass.simpleName) },
         )
+    }
+
+    private fun githubStatus(token: String): JsonObject {
+        val client = GitHubClient()
+        val user = client.currentUser(token).getOrElse { failure ->
+            return error(failure.message ?: "Could not read your GitHub account.")
+        }
+        val scopes = client.tokenScopes(token).getOrElse { failure ->
+            return error(failure.message ?: "Could not read the GitHub permissions.")
+        }
+        return JsonObject().apply {
+            addProperty("ok", true)
+            addProperty("action", "status")
+            addProperty("login", user.login)
+            addProperty("name", user.name.orEmpty())
+            add("scopes", JsonArray().apply {
+                scopes.values.sorted().forEach { add(it) }
+            })
+            addProperty("scopesKnown", scopes.known)
+            addProperty("repo", scopes.has("repo"))
+            addProperty("readUser", scopes.has("read:user"))
+            addProperty("workflow", scopes.has("workflow"))
+            if (scopes.known && !scopes.has("workflow")) {
+                addProperty(
+                    "remedy",
+                    "Sign out and sign in again from Settings > Git and GitHub to grant the workflow permission.",
+                )
+            }
+        }
     }
 
     private fun ping(): JsonObject = JsonObject().apply {
@@ -1965,6 +1994,16 @@ object CloseCodeControl {
 
     private fun portFile(context: Context): File = File(base(context), "control.port")
 
+    /** The port the control socket is listening on, or null before it starts. */
+    internal fun controlPort(context: Context): Int? =
+        runCatching { portFile(context).readText().trim().toInt() }.getOrNull()
+
+    /** The current control token, read from the app-private file. */
+    internal fun controlToken(context: Context): String? =
+        runCatching { tokenFile(context).readText().trim() }
+            .getOrNull()
+            ?.takeIf { it.isNotEmpty() }
+
     private fun commandFile(context: Context): File =
         File(base(context), "bin/closecode")
 
@@ -2080,7 +2119,7 @@ internal fun controlCommandScript(basePath: String): String = """
         ensure-build-tools) echo "usage: closecode ensure-build-tools" ;;
         gradle|g) echo "usage: closecode gradle <task> [--gradle]" ;;
         check|chk) echo "usage: closecode check" ;;
-        github|gh) echo "usage: closecode github push|pull [--force]" ;;
+        github|gh) echo "usage: closecode github push|pull|status [--force]" ;;
         app|app-status) echo "usage: closecode app [package]" ;;
         apps) echo "usage: closecode apps list|launch <pkg>|stop <pkg>|info <pkg>|install <apk>|uninstall <pkg> --yes|clear <pkg>" ;;
         intent) echo "usage: closecode intent open <uri>|start <pkg/activity>|broadcast <action>|share <file>" ;;

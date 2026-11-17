@@ -45,7 +45,13 @@ import androidx.compose.ui.unit.sp
 import com.closecode.ui.theme.LocalCcColors
 import com.closecode.ui.theme.LocalPageColors
 import com.closecode.ui.theme.Mono
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 /**
  * One shell, with everything that belongs to it.
@@ -60,6 +66,9 @@ import kotlinx.coroutines.channels.Channel
  * background would fill its pipe and wedge its shell, which is precisely the hang that folding
  * standard error into standard output was there to prevent.
  */
+
+/** A command that has not returned by this point is stopped and reported. */
+internal const val SHELL_WATCHDOG_MS: Long = 10 * 60 * 1000L
 
 /**
  * How far the list is from its bottom, in px: zero at the last line, unbounded when the last
@@ -120,6 +129,9 @@ internal class TerminalSession(val number: Int) {
     var pendingCommand by mutableStateOf<String?>(null)
 
     private var shell: ShellBackend? = null
+    private var drainJob: Job? = null
+    private var watchdogJob: Job? = null
+    private var scope: CoroutineScope? = null
     // The last measured size. Kept here (not only on the process) so a resize that lands
     // before the shell starts — or while it is dead between commands — is still applied.
     private var pendingCols: Int = 80
@@ -154,11 +166,44 @@ internal class TerminalSession(val number: Int) {
     }
 
     fun killRunning() {
+        watchdogJob?.cancel()
+        watchdogJob = null
         shell?.killRunning()
         commandRunning = false
     }
 
+    /**
+     * Drains this shell's output for as long as the session lives, not only while its panel is
+     * composed. The holder owns the scope, so switching screens no longer leaves a pipe unread.
+     */
+    fun startDrain(scope: CoroutineScope) {
+        this.scope = scope
+        if (drainJob != null) return
+        drainJob = scope.launch {
+            for (line in output) {
+                val exit = parseExitMarker(line)
+                if (exit != null) {
+                    watchdogJob?.cancel()
+                    watchdogJob = null
+                    lastExit = exit
+                    commandRunning = false
+                    finishRun(exit)
+                } else {
+                    val clean = rewriteShellNoise(line)
+                    appendLine(
+                        clean,
+                        if (isErrorLine(clean)) TermTone.Error else TermTone.Output,
+                    )
+                }
+            }
+        }
+    }
+
     fun close() {
+        watchdogJob?.cancel()
+        watchdogJob = null
+        drainJob?.cancel()
+        drainJob = null
         shell?.close()
         shell = null
     }
@@ -201,6 +246,20 @@ internal class TerminalSession(val number: Int) {
         run.endedAt = System.currentTimeMillis()
     }
 
+    /** Stops a command that never returns. The exit marker cancels this first. */
+    private fun armWatchdog(timeoutMs: Long) {
+        watchdogJob?.cancel()
+        watchdogJob = null
+        val scope = scope ?: return
+        if (timeoutMs <= 0) return
+        watchdogJob = scope.launch {
+            delay(timeoutMs)
+            if (!commandRunning) return@launch
+            appendLine("Command stopped by the 10-minute shell watchdog.", TermTone.Warning)
+            killRunning()
+        }
+    }
+
     /**
      * Runs one line, recording it and remembering it, and reports whether it changed anything on
      * disk so the drawer can follow.
@@ -214,6 +273,7 @@ internal class TerminalSession(val number: Int) {
         projectSlug: String,
         historyStore: TerminalHistoryStore,
         prompt: String,
+        watchdogMs: Long = SHELL_WATCHDOG_MS,
     ): Boolean {
         val text = sanitizeCommand(command)
         if (text.isEmpty()) return false
@@ -221,6 +281,7 @@ internal class TerminalSession(val number: Int) {
         beginRun(lines.lastIndex)
         run(text)
         commandRunning = true
+        armWatchdog(watchdogMs)
         cwdAfterCommand(cwd, "", text)?.let { cwd = it }
         history = addToHistory(history, text)
         if (projectSlug.isNotEmpty()) historyStore.write(projectSlug, history)
@@ -368,8 +429,20 @@ internal class TerminalSessions {
     internal var sessions by mutableStateOf(listOf(TerminalSession(1)))
         private set
 
+    private var drainScope: CoroutineScope? = null
+
     var activeId by mutableIntStateOf(1)
         private set
+
+    /**
+     * Starts one drain per shell and keeps it alive after the terminal panel goes away. Called
+     * from the panel's composition, but the scope belongs to the holder that outlives it.
+     */
+    fun startDrains() {
+        val scope = drainScope ?: CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+            .also { drainScope = it }
+        sessions.forEach { it.startDrain(scope) }
+    }
 
     /** The shell on screen. Never null while there is at least one, which there always is. */
     fun active(): TerminalSession =
@@ -382,7 +455,9 @@ internal class TerminalSessions {
     /** Opens another shell and switches to it. The new one starts empty; the others keep running. */
     fun openNew(): Int {
         val next = (sessions.maxOfOrNull { it.number } ?: 0) + 1
-        sessions = sessions + TerminalSession(next)
+        val created = TerminalSession(next)
+        sessions = sessions + created
+        drainScope?.let { created.startDrain(it) }
         activeId = next
         return next
     }
@@ -410,7 +485,9 @@ internal class TerminalSessions {
         val target = sessions.firstOrNull { it.number == number } ?: return
         target.close()
         if (sessions.size <= 1) {
-            sessions = listOf(TerminalSession(1))
+            val fresh = TerminalSession(1)
+            sessions = listOf(fresh)
+            drainScope?.let { fresh.startDrain(it) }
             activeId = 1
             return
         }

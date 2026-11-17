@@ -209,6 +209,9 @@ internal fun SoraIdeEditorArea(
     val latestSave by rememberUpdatedState(onSaveRequest)
     val latestToast by rememberUpdatedState(onToast)
     val latestSuggestionsOpen by rememberUpdatedState(onSuggestionsOpen)
+    // Completion runs on the editor's callback, not in composition. Read the latest analysis
+    // through a state holder so it can reuse the diagnostics pass instead of re-analysing.
+    val latestAnalysis by rememberUpdatedState(currentAnalysis)
 
     val highlightGeneration = remember { AtomicInteger(0) }
     val diagnosticGeneration = remember { AtomicInteger(0) }
@@ -231,6 +234,8 @@ internal fun SoraIdeEditorArea(
                 enabled = settings.autocomplete,
                 api = apiIndex,
                 projectSymbols = projectSymbols,
+                analysis = latestAnalysis,
+                analyzeIfMissing = false,
             )
         }
     }
@@ -1505,18 +1510,27 @@ internal fun soraCompletionModels(
     enabled: Boolean,
     api: com.closecode.lang.AndroidApiIndex,
     projectSymbols: Set<String>,
+    analysis: KotlinFileAnalysis? = null,
+    analyzeIfMissing: Boolean = true,
 ): List<SoraCompletionModel> {
     if (!enabled) return emptyList()
     val at = offset.coerceIn(0, source.length)
     val isKotlin = language.contains("Kotlin", true) ||
         activeKind == FileKind.Kotlin
     if (isKotlin) {
-        val analysis = runCatching { KotlinAnalyzer.analyze(source, api, projectSymbols) }.getOrNull()
+        // The diagnostics pass already analysed this exact text off the UI thread. Reuse it;
+        // only a caller without a cache (tests, a first keystroke) may analyse here.
+        val current = analysis?.takeIf { it.source == source }
+            ?: if (analyzeIfMissing) {
+                runCatching { KotlinAnalyzer.analyze(source, api, projectSymbols) }.getOrNull()
+            } else {
+                null
+            }
             ?: return emptyList()
-        val prefix = runCatching { analysis.prefixAt(at) }.getOrDefault("")
-        val member = runCatching { analysis.isMemberAccess(at) }.getOrDefault(false)
+        val prefix = runCatching { current.prefixAt(at) }.getOrDefault("")
+        val member = runCatching { current.isMemberAccess(at) }.getOrDefault(false)
         if (prefix.isEmpty() && !member) return emptyList()
-        return runCatching { analysis.completionsAt(at, limit = 25) }.getOrDefault(emptyList())
+        return runCatching { current.completionsAt(at, limit = 25) }.getOrDefault(emptyList())
     }
     val markup = language.contains("HTML", true) ||
         activeKind == FileKind.Html ||

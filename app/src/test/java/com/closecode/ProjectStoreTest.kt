@@ -8,6 +8,7 @@ import com.closecode.ui.model.Templates
 import com.closecode.ui.project.ProjectPathException
 import com.closecode.ui.project.ProjectSafety
 import com.closecode.ui.project.Scaffold
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -137,6 +138,32 @@ class ProjectStoreTest {
         val root = root()
         val target = File(root, "b.txt")
         ProjectSafety.writeAtomic(target, "hello")
+        val leftovers = root.listFiles().orEmpty().filter { it.name.endsWith(".tmp") }
+        assertTrue("temp files left behind: $leftovers", leftovers.isEmpty())
+    }
+
+    @Test
+    fun atomicByteWriteKeepsTheBytes() {
+        val target = File(root(), "picture.png")
+        val bytes = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x00, 0x0D, 0x0A)
+        ProjectSafety.writeAtomicBytes(target, bytes)
+        assertTrue(target.isFile)
+        assertArrayEquals(bytes, target.readBytes())
+    }
+
+    @Test
+    fun theProjectRootCannotBeDeletedAsAPath() {
+        val root = root()
+        val error = runCatching { ProjectSafety.ensureNotProjectRoot(root, File(root, ".")) }
+        assertTrue(error.exceptionOrNull() is ProjectPathException)
+        ProjectSafety.ensureNotProjectRoot(root, File(root, "src"))
+    }
+
+    @Test
+    fun atomicByteWriteLeavesNoTempFileBehind() {
+        val root = root()
+        val target = File(root, "picture.png")
+        ProjectSafety.writeAtomicBytes(target, byteArrayOf(1, 2, 3))
         val leftovers = root.listFiles().orEmpty().filter { it.name.endsWith(".tmp") }
         assertTrue("temp files left behind: $leftovers", leftovers.isEmpty())
     }

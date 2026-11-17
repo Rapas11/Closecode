@@ -156,9 +156,19 @@ fun SettingsScreen(
     val facts = remember(context, repository) { SettingsFacts(context, repository) }
     val scope = rememberCoroutineScope()
     var live by remember { mutableStateOf(SettingsLive()) }
+    var liveLoaded by remember { mutableStateOf(false) }
     var detailOpen by remember { mutableStateOf(openDetail) }
     var refreshKey by remember { mutableStateOf(0) }
-    LaunchedEffect(facts, refreshKey) { live = facts.measure() }
+    LaunchedEffect(facts, refreshKey) {
+        liveLoaded = false
+        try {
+            live = facts.measure()
+        } finally {
+            // A scan that throws must still end the "Checking…" state; otherwise every
+            // row stays grey for as long as the screen is open.
+            liveLoaded = true
+        }
+    }
 
     var setupOpen by remember { mutableStateOf(false) }
     var shellToolsOpen by remember { mutableStateOf(false) }
@@ -198,7 +208,11 @@ fun SettingsScreen(
         return
     }
     if (sdkOpen) {
-        SdkManagerPage(onBack = { sdkOpen = false })
+        SdkManagerPage(
+            onBack = { sdkOpen = false },
+            // The existing licence page; the acceptance itself is never taken back.
+            onShowLicences = { infoPage = "licenses" },
+        )
         return
     }
     if (signingOpen) {
@@ -353,7 +367,7 @@ fun SettingsScreen(
         return
     }
 
-    val allSections = sections(live, githubLogin, settings, templateTab)
+    val allSections = sections(live, githubLogin, settings, templateTab, loaded = liveLoaded)
     val current = allSections.firstOrNull { it.id == activeId } ?: allSections.first()
 
     fun toast(text: String) {
@@ -427,6 +441,27 @@ fun SettingsScreen(
         "about" -> "About"
         else -> null
     }
+    // The two popups the Build settings page opens. They are the app's own dialog with the
+    // app's own choices, so nothing about them changes.
+    var choosingBuildType by remember { mutableStateOf(false) }
+    var choosingDownloadNetwork by remember { mutableStateOf(false) }
+
+    /** The platform the SDK Manager made the default, as "Android 35", or nothing. */
+    fun platformDefaultApi(): String? {
+        val store = com.closecode.build.PlatformStore(
+            context,
+            com.closecode.ui.settings.SharedPreferencesKeyValueStore(context),
+        )
+        val api = store.defaultPlatform()
+        return if (api in store.installedPlatforms()) "Android $api" else null
+    }
+
+    /** The Java version in use, as "JDK 21", or nothing when it is not known. */
+    fun selectedJdkLabel(): String? {
+        val jdk = com.closecode.tools.JdkStore(context).selected() ?: return null
+        return "JDK " + jdk.version.substringBefore(' ')
+    }
+
     val section = allSections.firstOrNull { it.id == activeId }
     val c = LocalCcColors.current
     Box(Modifier.fillMaxSize().background(c.panel)) {
@@ -454,7 +489,102 @@ fun SettingsScreen(
                 },
             )
         } else if (section != null) {
-            if (section.id == "appearance") {
+            if (section.id == "build") {
+                ToolchainOverviewScreen(
+                    state = TcOverviewState(
+                        readyToBuild = live.toolchainStatus == "Ready",
+                        androidApi = platformDefaultApi(),
+                        gradle = if (live.gradleToolsStatus == "Installed") {
+                            "Gradle " + com.closecode.tools.GradleToolsManifest
+                                .load(context).distribution.version
+                        } else {
+                            null
+                        },
+                        jdk = selectedJdkLabel(),
+                        androidBuild = listOf(
+                            TcToolEntry(
+                                "wrench", TcTile.Green,
+                                "Build tools", "Compile and package apps",
+                                if (live.toolchainStatus == "Ready") {
+                                    TcToolStatus.Ready
+                                } else {
+                                    TcToolStatus.NotInstalled
+                                },
+                            ) { handleAction(SettingsAction.DOWNLOAD_TOOLCHAIN) },
+                            TcToolEntry(
+                                "layers", TcTile.Blue,
+                                "SDK manager", "Platforms and licences",
+                                TcToolStatus.None,
+                            ) { handleAction(SettingsAction.SDK_MANAGER) },
+                            TcToolEntry(
+                                "sliders", TcTile.Orange,
+                                "Full Gradle", "JDK and Gradle",
+                                if (live.gradleToolsStatus == "Installed") {
+                                    TcToolStatus.Installed
+                                } else {
+                                    TcToolStatus.NotInstalled
+                                },
+                            ) { handleAction(SettingsAction.FULL_GRADLE) },
+                            TcToolEntry(
+                                "cog", TcTile.Yellow,
+                                "Native tools", "NDK and CMake",
+                                if (live.nativeToolsStatus == "Installed") {
+                                    TcToolStatus.Installed
+                                } else {
+                                    TcToolStatus.NotInstalled
+                                },
+                            ) { handleAction(SettingsAction.NATIVE_TOOLS) },
+                        ),
+                        terminalAndAi = listOf(
+                            TcToolEntry(
+                                "term", TcTile.Blue,
+                                "Shell tools", "Git, Python, Node, jq",
+                                if (live.shellToolsStatus == "Installed") {
+                                    TcToolStatus.Installed
+                                } else {
+                                    TcToolStatus.NotInstalled
+                                },
+                            ) { handleAction(SettingsAction.SHELL_TOOLS) },
+                            TcToolEntry(
+                                "bolt", TcTile.Purple,
+                                "OpenCode runtime", "Runs the AI agent",
+                                if (live.openCodeRuntimeStatus == "Installed") {
+                                    TcToolStatus.Installed
+                                } else {
+                                    TcToolStatus.NotInstalled
+                                },
+                            ) { handleAction(SettingsAction.AI_SETTINGS) },
+                            TcToolEntry(
+                                "preview", TcTile.Orange,
+                                "Media tools", "ffmpeg, sqlite3",
+                                TcToolStatus.None,
+                            ) { handleAction(SettingsAction.OPTIONAL_PACKS) },
+                            TcToolEntry(
+                                "code", TcTile.Purple,
+                                "Language packs", "Go, Rust, Dart, PHP, more",
+                                TcToolStatus.None,
+                            ) { handleAction(SettingsAction.OPTIONAL_PACKS) },
+                        ),
+                        loading = !liveLoaded,
+                    ),
+                    onBack = { detailOpen = false },
+                )
+            } else if (section.id == "build-settings") {
+                BuildSettingsScreen(
+                    state = TcBuildSettingsState(
+                        buildCacheOn = settings.buildCache,
+                        buildTypeLabel = settings.buildType,
+                        downloadOverLabel = settings.downloadNetwork,
+                    ),
+                    onBack = { detailOpen = false },
+                    onBuildCacheChange = { next ->
+                        onSettingsChange(settings.withFlag(BoolSetting.BUILD_CACHE, next))
+                    },
+                    onPickBuildType = { choosingBuildType = true },
+                    onPickDownloadOver = { choosingDownloadNetwork = true },
+                    onRemoveTools = { handleAction(SettingsAction.DELETE_BUILD_TOOLS) },
+                )
+            } else if (section.id == "appearance") {
                 AppearanceSettingsPage(
                     settings = settings,
                     onSettingsChange = onSettingsChange,
@@ -487,6 +617,31 @@ fun SettingsScreen(
                 }
             }
         }
+    }
+
+    if (choosingBuildType) {
+        SettingsChoiceDialog(
+            title = "Default build type",
+            choices = BuildTypeChoices,
+            selected = settings.buildType,
+            onPick = { choice ->
+                choosingBuildType = false
+                onSettingsChange(settings.withOption(OptionSetting.BUILD_TYPE, choice))
+            },
+            onDismiss = { choosingBuildType = false },
+        )
+    }
+    if (choosingDownloadNetwork) {
+        SettingsChoiceDialog(
+            title = "Download over",
+            choices = DownloadNetworkChoices,
+            selected = settings.downloadNetwork,
+            onPick = { choice ->
+                choosingDownloadNetwork = false
+                onSettingsChange(settings.withOption(OptionSetting.DOWNLOAD_NETWORK, choice))
+            },
+            onDismiss = { choosingDownloadNetwork = false },
+        )
     }
 
     val editing = editingString

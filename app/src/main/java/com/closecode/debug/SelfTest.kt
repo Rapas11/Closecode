@@ -710,9 +710,9 @@ object SelfTest {
     }
 
     /**
-     * Build 43's promise: the OpenCode agent runs hands-free, with no "allow?" taps on the
-     * phone. The grounded config is the source of truth — read as data, and the check says
-     * what each tool is actually allowed to do instead of promising.
+     * The grounded config is the source of truth: routine build/check work stays hands-free,
+     * while installing, launching or testing the app asks first. The check reads the rules as
+     * data instead of promising what the agent can do.
      */
     private fun checkOpenCodePermissions(context: Context): Check {
         val configHome = File(OpenCode.home(context), "config")
@@ -727,20 +727,55 @@ object SelfTest {
             ?: return Check(17, names[16], Status.Fail, "The config file could not be read: $file")
         val wildcard = OpenCodeAiConfig.hasWildcardAllow(json)
         val external = OpenCodeAiConfig.permission(json, "external_directory")
+        val shell = OpenCodeAiConfig.permission(json, "shell")
+        val appAsks = listOf(
+            "closecode install*",
+            "closecode launch*",
+            "closecode run*",
+            "closecode ui*",
+            "closecode test-ui*",
+        )
+        val appGated = shell == OpenCodeAiConfig.DENY || appAsks.all {
+            OpenCodeAiConfig.hasRule(json, "shell", it, OpenCodeAiConfig.ASK)
+        }
+        val routineAllowed =
+            OpenCodeAiConfig.hasRule(json, "shell", "closecode build*", OpenCodeAiConfig.ALLOW) &&
+                OpenCodeAiConfig.hasRule(json, "shell", "closecode check*", OpenCodeAiConfig.ALLOW)
         return when {
-            wildcard && external == OpenCodeAiConfig.ASK -> Check(
-                17, names[16], Status.Pass,
-                "The agent may work inside the project without asking; outside folders and " +
-                    "environment files still ask.",
-            )
-            wildcard -> Check(
-                17, names[16], Status.Pass,
-                "The agent may work without asking; check the outside-folder rule in AI settings.",
-            )
-            else -> Check(
+            !wildcard -> Check(
                 17, names[16], Status.Fail,
                 "The V2 permission rules are missing. Restart OpenCode so CloseCode can add " +
                     "the defaults.",
+            )
+            external != OpenCodeAiConfig.ASK -> Check(
+                17, names[16], Status.Fail,
+                "Folders outside the project are not asking first. Check the outside-folder " +
+                    "rule in AI settings.",
+            )
+            shell !in setOf(OpenCodeAiConfig.ASK, OpenCodeAiConfig.DENY) -> Check(
+                17, names[16], Status.Fail,
+                "Shell commands are not gated. Restart OpenCode so CloseCode can add the " +
+                    "shell policy.",
+            )
+            !appGated -> Check(
+                17, names[16], Status.Fail,
+                "Installing, launching or testing the app is not asking first. Restart " +
+                    "OpenCode so CloseCode can add the shell policy.",
+            )
+            shell == OpenCodeAiConfig.ASK && !routineAllowed -> Check(
+                17, names[16], Status.Fail,
+                "Routine build and check commands are not hands-free. Restart OpenCode so " +
+                    "CloseCode can add the shell policy.",
+            )
+            shell == OpenCodeAiConfig.DENY -> Check(
+                17, names[16], Status.Pass,
+                "Shell commands are denied by the user; installing and testing the app cannot " +
+                    "run without changing that rule.",
+            )
+            else -> Check(
+                17, names[16], Status.Pass,
+                "Routine build/check work runs without asking; installing, launching or " +
+                    "testing the app asks first.",
             )
         }
     }

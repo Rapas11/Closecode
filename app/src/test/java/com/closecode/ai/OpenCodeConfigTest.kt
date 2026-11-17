@@ -83,6 +83,229 @@ class OpenCodeConfigTest {
     }
 
     @Test
+    fun theDefaultShellPolicyAsksBeforeTestingTheApp() {
+        val file = OpenCodeConfig.installOnce(configHome)!!
+        val json = OpenCodeAiConfig.read(file)!!
+
+        assertTrue(OpenCodeAiConfig.hasRule(json, "shell", "*", OpenCodeAiConfig.ASK))
+        assertTrue(
+            OpenCodeAiConfig.hasRule(json, "shell", "closecode build*", OpenCodeAiConfig.ALLOW),
+        )
+        assertTrue(
+            OpenCodeAiConfig.hasRule(json, "shell", "closecode check*", OpenCodeAiConfig.ALLOW),
+        )
+        for (command in listOf(
+            "closecode install*",
+            "closecode launch*",
+            "closecode run*",
+            "closecode ui*",
+            "closecode test-ui*",
+        )) {
+            assertTrue(
+                "should ask before [$command]",
+                OpenCodeAiConfig.hasRule(json, "shell", command, OpenCodeAiConfig.ASK),
+            )
+        }
+        assertFalse(
+            OpenCodeAiConfig.hasRule(json, "shell", "closecode run*", OpenCodeAiConfig.ALLOW),
+        )
+        assertTrue(OpenCodeAiConfig.hasRule(json, "shell", "sudo *", OpenCodeAiConfig.DENY))
+    }
+
+    @Test
+    fun theShellMigrationReplacesTheOldOpenPolicy() {
+        val file = OpenCodeConfig.installOnce(configHome)!!
+        file.writeText(
+            """
+            {
+              "permissions": [
+                {"action":"*","resource":"*","effect":"allow"},
+                {"action":"external_directory","resource":"*","effect":"ask"},
+                {"action":"shell","resource":"rm *","effect":"ask"},
+                {"action":"shell","resource":"*","effect":"allow"}
+              ]
+            }
+            """.trimIndent(),
+        )
+
+        assertTrue(OpenCodeConfig.ensureShellPolicy(configHome))
+        assertTrue(OpenCodeConfig.shellPolicyStamp(configHome).isFile)
+
+        val json = OpenCodeAiConfig.read(file)!!
+        assertTrue(OpenCodeAiConfig.hasRule(json, "shell", "*", OpenCodeAiConfig.ASK))
+        assertTrue(
+            OpenCodeAiConfig.hasRule(json, "shell", "closecode build*", OpenCodeAiConfig.ALLOW),
+        )
+        assertTrue(
+            OpenCodeAiConfig.hasRule(json, "shell", "closecode run*", OpenCodeAiConfig.ASK),
+        )
+        assertTrue(OpenCodeAiConfig.hasRule(json, "shell", "rm *", OpenCodeAiConfig.ASK))
+        assertFalse(
+            OpenCodeAiConfig.hasRule(json, "shell", "*", OpenCodeAiConfig.ALLOW),
+        )
+        assertTrue(
+            File(OpenCodeConfig.directory(configHome), "opencode.before-shell-policy.json").isFile,
+        )
+    }
+
+    @Test
+    fun theShellMigrationKeepsAUserDenyAfterTheNewBlock() {
+        val file = OpenCodeConfig.installOnce(configHome)!!
+        file.writeText(
+            """
+            {
+              "permissions": [
+                {"action":"*","resource":"*","effect":"allow"},
+                {"action":"shell","resource":"*","effect":"deny"}
+              ]
+            }
+            """.trimIndent(),
+        )
+
+        assertTrue(OpenCodeConfig.ensureShellPolicy(configHome))
+
+        val json = OpenCodeAiConfig.read(file)!!
+        assertTrue(OpenCodeAiConfig.hasRule(json, "shell", "*", OpenCodeAiConfig.DENY))
+        assertTrue(
+            OpenCodeAiConfig.hasRule(json, "shell", "closecode build*", OpenCodeAiConfig.ALLOW),
+        )
+        val rules = json.getAsJsonArray("permissions")
+        val deny = (0 until rules.size()).first {
+            val rule = rules.get(it).asJsonObject
+            rule.get("action").asString == "shell" &&
+                rule.get("resource").asString == "*" &&
+                rule.get("effect").asString == "deny"
+        }
+        val build = (0 until rules.size()).first {
+            val rule = rules.get(it).asJsonObject
+            rule.get("action").asString == "shell" &&
+                rule.get("resource").asString == "closecode build*"
+        }
+        assertTrue("the user's deny must still win", deny > build)
+    }
+
+    @Test
+    fun theShellMigrationRunsOnceAndLeavesLaterEdits() {
+        OpenCodeConfig.installOnce(configHome)
+        assertTrue(OpenCodeConfig.ensureShellPolicy(configHome))
+        assertTrue(OpenCodeConfig.shellPolicyStamp(configHome).isFile)
+
+        OpenCodeConfig.file(configHome).writeText("{ \"model\": \"x/y\" }")
+        assertTrue(OpenCodeConfig.ensureShellPolicy(configHome))
+        assertEquals("{ \"model\": \"x/y\" }", OpenCodeConfig.file(configHome).readText())
+    }
+
+    @Test
+    fun aBrokenConfigIsNotStampedByTheShellPolicy() {
+        OpenCodeConfig.installOnce(configHome)
+        OpenCodeConfig.file(configHome).writeText("{ no json here")
+
+        assertFalse(OpenCodeConfig.ensureShellPolicy(configHome))
+        assertFalse(OpenCodeConfig.shellPolicyStamp(configHome).isFile)
+    }
+
+    @Test
+    fun noConfigFileMeansNothingToDoForTheShellPolicy() {
+        assertTrue(OpenCodeConfig.ensureShellPolicy(configHome))
+        assertFalse(OpenCodeConfig.shellPolicyStamp(configHome).isFile)
+    }
+
+    @Test
+    fun theDefaultFileAsksBeforeTheMcpTestTools() {
+        val file = OpenCodeConfig.installOnce(configHome)!!
+        val json = OpenCodeAiConfig.read(file)!!
+
+        for (action in listOf(
+            "closecode_run",
+            "closecode_install",
+            "closecode_launch",
+            "closecode_ui_dump",
+            "closecode_ui_assert",
+        )) {
+            assertTrue(
+                "should ask before [$action]",
+                OpenCodeAiConfig.hasRule(json, action, "*", OpenCodeAiConfig.ASK),
+            )
+        }
+    }
+
+    @Test
+    fun theMcpRegistrationKeepsOtherServersAndUsesLoopback() {
+        val file = OpenCodeConfig.installOnce(configHome)!!
+        val json = OpenCodeAiConfig.read(file)!!
+        json.add("mcp", com.google.gson.JsonObject().apply {
+            add("servers", com.google.gson.JsonObject().apply {
+                add("other", com.google.gson.JsonObject().apply {
+                    addProperty("type", "remote")
+                    addProperty("url", "https://example.test/mcp")
+                })
+            })
+        })
+        assertTrue(OpenCodeAiConfig.save(file, json))
+
+        assertTrue(OpenCodeConfig.installMcp(configHome, 4567, "secret"))
+
+        val written = OpenCodeAiConfig.read(file)!!
+        val server = written.getAsJsonObject("mcp")
+            .getAsJsonObject("servers")
+            .getAsJsonObject("closecode")
+        assertEquals("remote", server.get("type").asString)
+        assertEquals("http://127.0.0.1:4567/mcp", server.get("url").asString)
+        assertFalse(server.get("oauth").asBoolean)
+        assertFalse(server.get("codemode").asBoolean)
+        assertEquals(
+            "Bearer secret",
+            server.getAsJsonObject("headers").get("Authorization").asString,
+        )
+        assertTrue(
+            written.getAsJsonObject("mcp")
+                .getAsJsonObject("servers")
+                .has("other"),
+        )
+    }
+
+    @Test
+    fun theMcpPolicyAddsAsksOnceAndKeepsUserRules() {
+        val file = OpenCodeConfig.installOnce(configHome)!!
+        val json = OpenCodeAiConfig.read(file)!!
+        val rules = json.getAsJsonArray("permissions")
+        for (index in rules.size() - 1 downTo 0) {
+            if (rules.get(index).asJsonObject.get("action").asString.startsWith("closecode_")) {
+                rules.remove(index)
+            }
+        }
+        rules.add(com.google.gson.JsonObject().apply {
+            addProperty("action", "closecode_run")
+            addProperty("resource", "*")
+            addProperty("effect", "deny")
+        })
+        assertTrue(OpenCodeAiConfig.save(file, json))
+
+        assertTrue(OpenCodeConfig.ensureMcpPolicy(configHome))
+        assertTrue(OpenCodeConfig.mcpPolicyStamp(configHome).isFile)
+
+        val migrated = OpenCodeAiConfig.read(file)!!
+        assertTrue(
+            OpenCodeAiConfig.hasRule(migrated, "closecode_run", "*", OpenCodeAiConfig.DENY),
+        )
+        assertTrue(
+            OpenCodeAiConfig.hasRule(migrated, "closecode_install", "*", OpenCodeAiConfig.ASK),
+        )
+        val before = file.readText()
+        assertTrue(OpenCodeConfig.ensureMcpPolicy(configHome))
+        assertEquals(before, file.readText())
+    }
+
+    @Test
+    fun aBrokenConfigIsNotStampedByTheMcpPolicy() {
+        OpenCodeConfig.installOnce(configHome)
+        OpenCodeConfig.file(configHome).writeText("{ no json here")
+
+        assertFalse(OpenCodeConfig.ensureMcpPolicy(configHome))
+        assertFalse(OpenCodeConfig.mcpPolicyStamp(configHome).isFile)
+    }
+
+    @Test
     fun theWebSearchFlagsAreNamedForTheHostedProviders() {
         assertEquals("OPENCODE_ENABLE_EXA", OpenCodeConfig.WEB_SEARCH_FLAG)
         assertEquals("OPENCODE_ENABLE_PARALLEL", OpenCodeConfig.WEB_SEARCH_FALLBACK_FLAG)

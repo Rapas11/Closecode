@@ -92,8 +92,19 @@ class GitService(private val root: File) {
             // CRLF and made stash, discard and revert behave differently machine to machine.
             git.repository.config.setString("core", null, "autocrlf", "false")
             git.repository.config.save()
+            writeLocalIdentity(git)
         }
     }
+
+    /**
+     * Writes the identity from Settings into the repository, but only when the user supplied
+     * both values. Existing repository values always win, and no placeholder identity is ever
+     * invented: a blank Settings screen must not turn into a fake commit author.
+     */
+    fun ensureLocalIdentity(): Boolean = runCatching {
+        if (!isVersioned()) return@runCatching false
+        open().use { git -> writeLocalIdentity(git) }
+    }.getOrDefault(false)
 
     /**
      * Writes the app's ignore rules into the repository's local exclude file, once.
@@ -150,17 +161,17 @@ class GitService(private val root: File) {
         }
     }
 
-    /** Adds work-tree changes to the index so the next commit picks them up. */
+    /**
+     * Adds work-tree changes to the index so the next commit picks them up.
+     *
+     * Generated and secret files are skipped, never refused: the local exclude file already
+     * hides them, and a commit that contains every other selected file must still finish.
+     */
     fun stage(paths: List<String>): Result<Unit> = runCatching {
-        val protected = paths.filter { GeneratedPaths.isProtectedRelative(it) }
-        if (protected.isNotEmpty()) {
-            throw IllegalArgumentException(
-                "Closecode keeps generated and secret files out of Git: " +
-                    protected.joinToString(", "),
-            )
-        }
+        ensureLocalExcludes()
+        val safe = paths.filterNot { GeneratedPaths.isProtectedRelative(it) }
         open().use { git ->
-            paths.forEach { path ->
+            safe.forEach { path ->
                 if (File(root, path).exists()) {
                     git.add().addFilepattern(path).call()
                 } else {
@@ -249,6 +260,7 @@ class GitService(private val root: File) {
     fun commit(message: String): Result<String> = runCatching {        val trimmed = message.trim()
         require(trimmed.isNotEmpty()) { "A commit needs a message." }
         open().use { git ->
+            writeLocalIdentity(git)
             val ident = identity(git)
             git.commit()
                 .setAuthor(ident)
@@ -530,13 +542,32 @@ class GitService(private val root: File) {
 
     private fun identity(git: Git): PersonIdent {
         val cfg = git.repository.config
-        val name = configuredName?.takeIf { it.isNotBlank() }
-            ?: cfg.getString("user", null, "name")?.takeIf { it.isNotBlank() }
+        val name = cfg.getString("user", null, "name")?.takeIf { it.isNotBlank() }
+            ?: configuredName?.takeIf { it.isNotBlank() }
             ?: DEFAULT_USER
-        val email = configuredEmail?.takeIf { it.isNotBlank() }
-            ?: cfg.getString("user", null, "email")?.takeIf { it.isNotBlank() }
+        val email = cfg.getString("user", null, "email")?.takeIf { it.isNotBlank() }
+            ?: configuredEmail?.takeIf { it.isNotBlank() }
             ?: DEFAULT_EMAIL
         return PersonIdent(name, email)
+    }
+
+    private fun writeLocalIdentity(git: Git): Boolean {
+        val name = configuredName?.takeIf { it.isNotBlank() } ?: return false
+        val email = configuredEmail?.takeIf { it.isNotBlank() } ?: return false
+        val config = git.repository.config
+        val currentName = config.getString("user", null, "name")?.takeIf { it.isNotBlank() }
+        val currentEmail = config.getString("user", null, "email")?.takeIf { it.isNotBlank() }
+        var changed = false
+        if (currentName == null) {
+            config.setString("user", null, "name", name)
+            changed = true
+        }
+        if (currentEmail == null) {
+            config.setString("user", null, "email", email)
+            changed = true
+        }
+        if (changed) config.save()
+        return changed
     }
 
     companion object {
@@ -555,6 +586,10 @@ class GitService(private val root: File) {
             configuredEmail = email.trim().takeIf { it.isNotEmpty() }
             configuredBranch = branch.trim().takeIf { it.isNotEmpty() }
         }
+
+        /** True when Settings supplies both halves of a real commit identity. */
+        fun identityConfigured(): Boolean =
+            !configuredName.isNullOrBlank() && !configuredEmail.isNullOrBlank()
 
         const val DETACHED = "detached"
         const val DEFAULT_USER = "Closecode"
@@ -581,6 +616,7 @@ class GitService(private val root: File) {
 
             # Machine-local settings, generated folders and secrets.
             local.properties
+            gradlew.closecode
             .env
             google-services.json
             *.jks

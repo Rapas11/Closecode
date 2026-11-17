@@ -195,6 +195,65 @@ class GitServiceTest {
     }
 
     @Test
+    fun configuredIdentityIsWrittenIntoTheRepositoryAndUsedByCommits() {
+        GitService.configure("Ada Lovelace", "ada@example.com", "main")
+        try {
+            val git = GitService(tmp.root)
+            git.init().getOrThrow()
+
+            org.eclipse.jgit.api.Git.open(tmp.root).use { opened ->
+                val config = opened.repository.config
+                assertEquals("Ada Lovelace", config.getString("user", null, "name"))
+                assertEquals("ada@example.com", config.getString("user", null, "email"))
+            }
+
+            write("main.kt", "fun main() {}\n")
+            git.stage(listOf("main.kt")).getOrThrow()
+            git.commit("first").getOrThrow()
+            assertEquals("Ada Lovelace", git.history().getOrThrow().single().author)
+        } finally {
+            GitService.configure("", "", "")
+        }
+    }
+
+    @Test
+    fun anExistingRepositoryIdentityIsNeverOverwritten() {
+        GitService.configure("Ada Lovelace", "ada@example.com", "main")
+        try {
+            val git = GitService(tmp.root)
+            git.init().getOrThrow()
+            org.eclipse.jgit.api.Git.open(tmp.root).use { opened ->
+                val config = opened.repository.config
+                config.setString("user", null, "name", "Existing Author")
+                config.setString("user", null, "email", "existing@example.com")
+                config.save()
+            }
+
+            assertFalse(git.ensureLocalIdentity())
+            org.eclipse.jgit.api.Git.open(tmp.root).use { opened ->
+                val config = opened.repository.config
+                assertEquals("Existing Author", config.getString("user", null, "name"))
+                assertEquals("existing@example.com", config.getString("user", null, "email"))
+            }
+        } finally {
+            GitService.configure("", "", "")
+        }
+    }
+
+    @Test
+    fun blankSettingsDoNotWriteAFakeRepositoryIdentity() {
+        GitService.configure("", "", "")
+        val git = GitService(tmp.root)
+        git.init().getOrThrow()
+
+        org.eclipse.jgit.api.Git.open(tmp.root).use { opened ->
+            val config = opened.repository.config
+            assertEquals(null, config.getString("user", null, "name"))
+            assertEquals(null, config.getString("user", null, "email"))
+        }
+    }
+
+    @Test
     fun commitRejectsAnEmptyMessage() {
         val git = GitService(tmp.root)
         git.init().getOrThrow()
@@ -362,16 +421,21 @@ class GitServiceTest {
     }
 
     @Test
-    fun stageRefusesGeneratedAndSecretPaths() {
+    fun stageSkipsGeneratedAndSecretPaths() {
         val git = GitService(tmp.root)
         git.init().getOrThrow()
         write("build/outputs/app.apk", "apk")
         write("local.properties", "sdk.dir=/opt/android\n")
         write("main.kt", "fun main() {}\n")
 
-        assertTrue(git.stage(listOf("build/outputs/app.apk")).isFailure)
-        assertTrue(git.stage(listOf("local.properties")).isFailure)
+        // The commit must still finish: protected paths are skipped, not refused.
+        assertTrue(git.stage(listOf("build/outputs/app.apk")).isSuccess)
+        assertTrue(git.stage(listOf("local.properties")).isSuccess)
         assertTrue(git.stage(listOf("main.kt")).isSuccess)
+        val staged = git.snapshot().getOrThrow().staged.map { it.path }
+        assertTrue("main.kt" in staged)
+        assertFalse("build/outputs/app.apk" in staged)
+        assertFalse("local.properties" in staged)
     }
 
     @Test

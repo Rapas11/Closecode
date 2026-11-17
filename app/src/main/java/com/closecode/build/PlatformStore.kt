@@ -72,6 +72,30 @@ class PlatformStore(
 
     fun rootDir(): File = root
 
+    /**
+     * The platform the app builds with, and the build-tools it prefers.
+     *
+     * The SDK Manager lets the user pick these, so they have to be remembered: a project
+     * that pins nothing uses the platform the user chose.
+     */
+    fun defaultPlatform(): Int =
+        kv.getInt(KEY_DEFAULT_PLATFORM, ProjectPins.COMPILE_SDK)
+            .takeIf { api -> SdkPlatforms.any { it.api == api } }
+            ?: ProjectPins.COMPILE_SDK
+
+    fun setDefaultPlatform(api: Int) {
+        if (SdkPlatforms.any { it.api == api }) kv.putInt(KEY_DEFAULT_PLATFORM, api)
+    }
+
+    fun defaultBuildTools(): String =
+        kv.getString(KEY_DEFAULT_BUILD_TOOLS, BUILD_TOOLS_VERSION)
+            ?.takeIf { it.isNotBlank() }
+            ?: BUILD_TOOLS_VERSION
+
+    fun setDefaultBuildTools(version: String) {
+        if (version.isNotBlank()) kv.putString(KEY_DEFAULT_BUILD_TOOLS, version)
+    }
+
     fun platformToolsDir(): File = File(root, "platform-tools")
 
     /**
@@ -425,12 +449,38 @@ class PlatformStore(
         return !dir.exists() || dir.deleteRecursively()
     }
 
+    /**
+     * Repairs a platform-tools folder that has `adb` but lost the metadata AGP reads.
+     *
+     * An older install could leave `platform-tools/` with `adb` and no `source.properties`,
+     * which AGP reports as "missing source properties". The package is still usable, so the
+     * metadata is rewritten with the version this store ships instead of downloading again.
+     * Returns true when the folder is ready afterwards.
+     */
+    fun repairPlatformTools(): Boolean {
+        val dir = platformToolsDir()
+        if (!File(dir, "adb").isFile) return false
+        if (platformToolsReady()) return false
+        runCatching {
+            if (!File(dir, "source.properties").isFile) {
+                File(dir, "source.properties").writeText(
+                    "Pkg.Desc = Android SDK Platform-Tools\n" +
+                        "Pkg.Revision = $PLATFORM_TOOLS_VERSION\n",
+                )
+            }
+        }.onFailure { return false }
+        return platformToolsReady()
+    }
+
     fun installPlatformTools(
         onProgress: (done: Long, total: Long) -> Unit = { _, _ -> },
     ): Result<File> = runCatching {
         if (!licenseAccepted()) {
             throw IOException("Accept the Android SDK license first.")
         }
+        // A folder left by an older install may have adb but no source.properties; repair it
+        // instead of downloading the whole package again.
+        repairPlatformTools()
         if (platformToolsReady()) {
             installLicenses()
             return@runCatching platformToolsDir()
@@ -447,10 +497,22 @@ class PlatformStore(
         XZInputStream(part.inputStream().buffered()).use { tar ->
             TarExtractor("", temp).extract(tar)
         }
+        // The archive's layout decides where the package ends up: some put
+        // `platform-tools/` at the top, some put the files straight in the root, and some
+        // nest it deeper still. The folder that actually holds both `adb` and
+        // `source.properties` is the one that becomes the target — picking any directory is
+        // what left AGP with "missing source properties".
         val extracted = temp.walkTopDown()
-            .firstOrNull { it.isDirectory && File(it, "source.properties").isFile }
-            ?: temp.listFiles()?.firstOrNull { it.isDirectory }
-            ?: throw IOException("The platform-tools archive has no source.properties.")
+            .firstOrNull { dir ->
+                dir.isDirectory &&
+                    File(dir, "adb").isFile &&
+                    File(dir, "source.properties").isFile
+            }
+            ?: temp.walkTopDown()
+                .firstOrNull { dir -> dir.isDirectory && File(dir, "adb").isFile }
+            ?: throw IOException(
+                "The platform-tools archive has no adb and source.properties.",
+            )
         val target = platformToolsDir()
         target.deleteRecursively()
         target.parentFile?.mkdirs()
@@ -461,7 +523,10 @@ class PlatformStore(
         temp.deleteRecursively()
         part.delete()
         if (!platformToolsReady()) {
-            throw IOException("The platform-tools archive has no adb.")
+            throw IOException(
+                "The platform-tools archive has no adb or source.properties, so AGP " +
+                    "would refuse the build.",
+            )
         }
         installLicenses()
         target
@@ -523,6 +588,10 @@ class PlatformStore(
 
     companion object {
         const val KEY_LICENSE = "sdk_license_accepted"
+
+        /** The platform and the build-tools the user picked in the SDK Manager. */
+        const val KEY_DEFAULT_PLATFORM = "sdk_default_platform"
+        const val KEY_DEFAULT_BUILD_TOOLS = "sdk_default_build_tools"
         const val BUILD_TOOLS_VERSION = "35.0.1"
         const val BUILD_TOOLS_URL =
             "https://github.com/AndroidIDE-Rv2Official/androidide-rv2-tools/releases/" +

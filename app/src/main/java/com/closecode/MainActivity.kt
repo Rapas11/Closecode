@@ -336,23 +336,36 @@ class MainActivity : ComponentActivity() {
                                 onProjectCreated = { name, selection, templateName, config ->
                                     // Scaffold and register first. If setup is interrupted, the
                                     // project is already in Recents and can be opened again.
-                                    runCatching {
-                                        val record = repository.create(name, selection, config)
-                                        encoded = ProjectCodec.encode(
-                                            Project(
-                                                record.name,
-                                                selection,
-                                                templateName,
-                                                config,
-                                                slug = record.slug,
-                                                id = record.id,
-                                            ),
-                                        )
-                                        nav.navigate("ide")
-                                        null
-                                    }.getOrElse { failure ->
-                                        failure.message ?: "Could not create the project."
+                                    // File creation and the registry write run off the main
+                                    // thread so typing and the keyboard never freeze.
+                                    val outcome = withContext(Dispatchers.IO) {
+                                        runCatching {
+                                            repository.create(name, selection, config)
+                                        }
                                     }
+                                    outcome.fold(
+                                        onSuccess = { record ->
+                                            encoded = ProjectCodec.encode(
+                                                Project(
+                                                    record.name,
+                                                    selection,
+                                                    templateName,
+                                                    config,
+                                                    slug = record.slug,
+                                                    id = record.id,
+                                                ),
+                                            )
+                                            // The project is checked right away: the setup
+                                            // screen verifies what the project needs and
+                                            // downloads anything that is missing before the
+                                            // editor opens.
+                                            nav.navigate("project-setup")
+                                            null
+                                        },
+                                        onFailure = { failure ->
+                                            failure.message ?: "Could not create the project."
+                                        },
+                                    )
                                 },
                                 // A clone already owns its directory and its record, so it carries
                                 // its own slug rather than deriving one from the name.

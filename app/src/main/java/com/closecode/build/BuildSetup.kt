@@ -67,7 +67,8 @@ object BuildSetupFactory {
             val compileSdk = settings.sdk
                 ?: project.savedCompileSdk
                 ?: facts.compileSdk
-                ?: ProjectPins.COMPILE_SDK
+                // The platform the user picked in the SDK Manager, when it is installed.
+                ?: platformStore.defaultPlatform()
             // One picker for the whole app: the SDK's ARM64 aapt2 when it is installed,
             // because the bundled build cannot read the platform resources.
             val downloadedAapt2 = platformStore.buildToolsAapt2()
@@ -138,6 +139,9 @@ object BuildSetupFactory {
                     )
                 }
                 // AGP checks both even for a Kotlin-only assembleDebug (P0-3, P0-4).
+                // A folder with adb but no source.properties is repaired here, so an older
+                // install stops being reported as "missing source properties".
+                platformStore.repairPlatformTools()
                 if (!platformStore.platformToolsReady()) add("platform-tools")
                 if (!platformStore.licensesReady()) add("Android SDK licenses")
                 if (aapt2 == null) add("aapt2")

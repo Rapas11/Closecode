@@ -1,0 +1,30 @@
+{
+  "version": "1",
+  "repo": "https://packages.termux.dev/apt/termux-main",
+  "roots": [
+    "ffmpeg",
+    "sqlite",
+    "imagemagick",
+    "golang",
+    "rust",
+    "dart",
+    "php",
+    "ruby",
+    "deno",
+    "bun"
+  ],
+  "required": [
+    "bin/ffmpeg",
+    "bin/sqlite3",
+    "bin/magick",
+    "bin/go",
+    "bin/gofmt",
+    "bin/rustc",
+    "bin/cargo",
+    "bin/dart",
+    "bin/php",
+    "bin/ruby",
+    "bin/deno",
+    "bin/bun"
+  ]
+}

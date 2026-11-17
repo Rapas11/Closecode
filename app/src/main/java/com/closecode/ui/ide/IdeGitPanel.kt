@@ -220,9 +220,13 @@ private fun LegacyIdeGitPanel(
                 if (snap.isFailure) {
                     GitUiState.Failed(snap.exceptionOrNull()?.message ?: "Could not read the repository.")
                 } else {
+                    // The panel shows this project's changes only.
+                    val scoped = projectRoot?.let {
+                        com.closecode.ui.git.GitScope.scoped(it, snap.getOrThrow())
+                    } ?: snap.getOrThrow()
                     branches = service.branches().getOrElse { emptyList() }
                     history = service.history(100).getOrElse { emptyList() }
-                    GitUiState.Loaded(snap.getOrThrow())
+                    GitUiState.Loaded(scoped)
                 }
             }
         }
@@ -468,6 +472,16 @@ private fun LegacyIdeGitPanel(
                 }
             },
             onSignIn = { signInOpen = true },
+            onReauthorize = {
+                tokenStore.clear()
+                githubToken = null
+                account = null
+                repos = emptyList()
+                showRepos = false
+                githubNote = null
+                githubError = null
+                signInOpen = true
+            },
             onClone = { onCloneRequest() },
             onSignOut = {
                 tokenStore.clear()
@@ -1241,6 +1255,15 @@ private fun CommitBox(
                 }
             },
         )
+        if (!GitService.identityConfigured()) {
+            Text(
+                text = "Set your Git author name and email in Settings > Git and GitHub so commits use your identity.",
+                color = c.warning,
+                fontSize = 11.sp,
+                fontFamily = Sans,
+                lineHeight = 16.sp,
+            )
+        }
         // The one primary button, split: the commit action plus a chevron that shows
         // the branches to commit onto. Gray and dead until a message and a staged
         // file both exist.
@@ -1333,6 +1356,7 @@ private fun GitHubSection(
     repos: List<GitHubRepo>,
     onToggleRepos: () -> Unit,
     onSignIn: () -> Unit,
+    onReauthorize: () -> Unit,
     onSignOut: () -> Unit,
     onPublish: () -> Unit,
     onPush: () -> Unit,
@@ -1354,6 +1378,13 @@ private fun GitHubSection(
             TextLink(
                 label = "Pull first",
                 onClick = onPull,
+                modifier = Modifier.padding(start = 17.dp, top = 7.dp),
+            )
+        }
+        if (message.contains("workflow permission", ignoreCase = true)) {
+            TextLink(
+                label = "Sign in again",
+                onClick = onReauthorize,
                 modifier = Modifier.padding(start = 17.dp, top = 7.dp),
             )
         }
@@ -1766,10 +1797,16 @@ private fun LegacyDiffScreen(
                                 when (item) {
                                     is FullDiffItem.Line -> "line:${item.index}"
                                     is FullDiffItem.Gap -> "gap:${item.id}"
+                                    is FullDiffItem.Hunk -> "hunk:${item.id}"
                                 }
                             },
                         ) { item ->
                             when (item) {
+                                is FullDiffItem.Hunk -> GitDiffHunk(
+                                    title = item.title,
+                                    collapsed = item.collapsed,
+                                    onClick = {},
+                                )
                                 is FullDiffItem.Line -> UnifiedDiffRow(
                                     row = item.row,
                                     showOld = item.showOld,
@@ -2674,6 +2711,12 @@ internal sealed interface FullDiffItem {
         val id: Int,
         val hidden: Int,
     ) : FullDiffItem
+
+    data class Hunk(
+        val id: Int,
+        val title: String,
+        val collapsed: Boolean,
+    ) : FullDiffItem
 }
 
 /**
@@ -2684,6 +2727,7 @@ internal fun flattenUnifiedDiff(
     rows: List<UnifiedRow>,
     isNew: Boolean,
     revealed: Map<Int, Int>,
+    collapsedHunks: Set<Int> = emptySet(),
 ): List<FullDiffItem> {
     if (rows.isEmpty()) return emptyList()
     val showOld = rows.any { it.oldNo != null }
@@ -2691,15 +2735,46 @@ internal fun flattenUnifiedDiff(
     return buildList {
         collapseUnified(rows, isNew, revealed).forEach { block ->
             when (block) {
-                is DiffBlock.Lines -> block.rows.forEach { indexed ->
-                    add(
-                        FullDiffItem.Line(
-                            index = indexed.index,
-                            row = indexed.value,
-                            showOld = showOld,
-                            showNew = showNew,
-                        ),
-                    )
+                is DiffBlock.Lines -> {
+                    val changed = block.rows.filter { it.value.added || it.value.removed }
+                    if (changed.isEmpty()) {
+                        block.rows.forEach { indexed ->
+                            add(
+                                FullDiffItem.Line(
+                                    index = indexed.index,
+                                    row = indexed.value,
+                                    showOld = showOld,
+                                    showNew = showNew,
+                                ),
+                            )
+                        }
+                    } else {
+                        val id = changed.first().index
+                        val collapsed = id in collapsedHunks
+                        val oldCount = changed.count { it.value.oldNo != null }
+                        val newCount = changed.count { it.value.newNo != null }
+                        val oldStart = changed.firstNotNullOfOrNull { it.value.oldNo } ?: 0
+                        val newStart = changed.firstNotNullOfOrNull { it.value.newNo } ?: 0
+                        add(
+                            FullDiffItem.Hunk(
+                                id = id,
+                                title = "@@ -$oldStart,$oldCount +$newStart,$newCount @@",
+                                collapsed = collapsed,
+                            ),
+                        )
+                        if (!collapsed) {
+                            block.rows.forEach { indexed ->
+                                add(
+                                    FullDiffItem.Line(
+                                        index = indexed.index,
+                                        row = indexed.value,
+                                        showOld = showOld,
+                                        showNew = showNew,
+                                    ),
+                                )
+                            }
+                        }
+                    }
                 }
                 is DiffBlock.Gap -> add(FullDiffItem.Gap(block.id, block.hidden))
             }
@@ -2992,6 +3067,7 @@ private fun LegacyCommitPage(
                                         is FullDiffItem.Gap -> add(
                                             CommitDiffItem.Gap(path, item.id, item.hidden),
                                         )
+                                        is FullDiffItem.Hunk -> Unit
                                     }
                                 }
                             }

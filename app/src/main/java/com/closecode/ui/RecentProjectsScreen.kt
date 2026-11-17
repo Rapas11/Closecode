@@ -16,10 +16,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -101,65 +98,31 @@ fun RecentProjectsScreen(
 
     val actions = actionTarget
     if (actions != null) {
-        AlertDialog(
-            onDismissRequest = { actionTarget = null },
-            title = {
-                Text(
-                    text = actions.name,
-                    color = c.mock.text,
-                    fontSize = 17.sp,
-                    fontFamily = Sans,
-                    fontWeight = FontWeight.SemiBold,
-                )
-            },
-            text = {
-                Text(
-                    text = "Rename this project, or delete it and everything in its folder.",
-                    color = c.mock.muted,
-                    fontSize = 14.sp,
-                    fontFamily = Sans,
-                )
-            },
-            confirmButton = {
-                TextButton(onClick = {
+        com.closecode.ui.settings.CcPopup(
+            title = actions.name,
+            subtitle = "Rename this project, or delete it and everything in its folder.",
+            onDismiss = { actionTarget = null },
+            actions = {
+                com.closecode.ui.settings.CcPopupButton(
+                    "Rename",
+                    com.closecode.ui.settings.PopupButtonStyle.Filled,
+                ) {
                     actionTarget = null
                     pendingRename = actions
-                }) {
-                    Text(
-                        text = "Rename",
-                        color = c.mock.accent,
-                        fontSize = 15.sp,
-                        fontFamily = Sans,
-                        fontWeight = FontWeight.SemiBold,
-                    )
                 }
-            },
-            dismissButton = {
-                Row {
-                    TextButton(onClick = {
-                        actionTarget = null
-                        pendingDelete = actions
-                    }) {
-                        Text(
-                            text = "Delete",
-                            color = c.mock.danger,
-                            fontSize = 15.sp,
-                            fontFamily = Sans,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                    }
-                    TextButton(onClick = { actionTarget = null }) {
-                        Text(
-                            text = "Cancel",
-                            color = c.mock.muted,
-                            fontSize = 15.sp,
-                            fontFamily = Sans,
-                        )
-                    }
+                com.closecode.ui.settings.CcPopupButton(
+                    "Delete",
+                    com.closecode.ui.settings.PopupButtonStyle.Danger,
+                ) {
+                    actionTarget = null
+                    pendingDelete = actions
                 }
+                com.closecode.ui.settings.CcPopupButton(
+                    "Cancel",
+                    onClick = { actionTarget = null },
+                )
             },
-            containerColor = c.mock.panel,
-        )
+        ) {}
     }
 
     val renameTarget = pendingRename
@@ -168,117 +131,71 @@ fun RecentProjectsScreen(
     }
     var renameError by remember(renameTarget) { mutableStateOf<String?>(null) }
     if (renameTarget != null) {
-        AlertDialog(
-            onDismissRequest = { pendingRename = null },
-            title = {
-                Text(
-                    text = "Rename project",
-                    color = c.mock.text,
-                    fontSize = 17.sp,
-                    fontFamily = Sans,
-                    fontWeight = FontWeight.SemiBold,
+        com.closecode.ui.settings.CcPopup(
+            title = "Rename project",
+            onDismiss = { pendingRename = null },
+            actions = {
+                com.closecode.ui.settings.CcPopupButton(
+                    "Cancel",
+                    onClick = { pendingRename = null },
                 )
-            },
-            text = {
-                Column {
-                    OutlinedTextField(
-                        value = renameText,
-                        onValueChange = {
-                            renameText = it
-                            renameError = null
-                        },
-                        singleLine = true,
-                        label = { Text("Project name") },
-                    )
-                    renameError?.let { message ->
-                        Text(
-                            text = message,
-                            color = c.mock.danger,
-                            fontSize = 12.sp,
-                            fontFamily = Sans,
-                            modifier = Modifier.padding(top = 8.dp),
-                        )
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = {
+                com.closecode.ui.settings.CcPopupButton(
+                    "Rename",
+                    com.closecode.ui.settings.PopupButtonStyle.Filled,
+                    enabled = renameText.isNotBlank(),
+                ) {
                     val error = onRename(renameTarget, renameText)
                     if (error == null) {
                         pendingRename = null
                     } else {
                         renameError = error
                     }
-                }) {
-                    Text(
-                        text = "Rename",
-                        color = c.mock.accent,
-                        fontSize = 15.sp,
-                        fontFamily = Sans,
-                        fontWeight = FontWeight.SemiBold,
-                    )
                 }
             },
-            dismissButton = {
-                TextButton(onClick = { pendingRename = null }) {
-                    Text(
-                        text = "Cancel",
-                        color = c.mock.muted,
-                        fontSize = 15.sp,
-                        fontFamily = Sans,
-                    )
-                }
-            },
-            containerColor = c.mock.panel,
-        )
+        ) {
+            androidx.compose.foundation.text.BasicTextField(
+                value = renameText,
+                onValueChange = {
+                    renameText = it
+                    renameError = null
+                },
+                singleLine = true,
+                textStyle = androidx.compose.ui.text.TextStyle(
+                    color = c.mock.text,
+                    fontSize = 14.sp,
+                    fontFamily = Sans,
+                ),
+                cursorBrush = androidx.compose.ui.graphics.SolidColor(c.mock.accent),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(c.mock.field)
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+            )
+            renameError?.let { message ->
+                Text(
+                    text = message,
+                    color = c.mock.danger,
+                    fontSize = 12.sp,
+                    fontFamily = Sans,
+                    modifier = Modifier.padding(top = 8.dp),
+                )
+            }
+        }
     }
 
     val target = pendingDelete
     if (target != null) {
-        AlertDialog(
-            onDismissRequest = { pendingDelete = null },
-            title = {
-                Text(
-                    text = "Delete ${target.name}?",
-                    color = c.mock.text,
-                    fontSize = 17.sp,
-                    fontFamily = Sans,
-                    fontWeight = FontWeight.SemiBold,
-                )
+        com.closecode.ui.settings.CcConfirmPopup(
+            title = "Delete ${target.name}?",
+            message = "This removes the project folder and everything in it. It cannot be undone.",
+            confirmText = "Delete",
+            destructive = true,
+            onConfirm = {
+                onDelete(target)
+                pendingDelete = null
             },
-            text = {
-                Text(
-                    text = "This removes the project folder and everything in it. It cannot be undone.",
-                    color = c.mock.muted,
-                    fontSize = 14.sp,
-                    fontFamily = Sans,
-                )
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    onDelete(target)
-                    pendingDelete = null
-                }) {
-                    Text(
-                        text = "Delete",
-                        color = c.mock.danger,
-                        fontSize = 15.sp,
-                        fontFamily = Sans,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { pendingDelete = null }) {
-                    Text(
-                        text = "Cancel",
-                        color = c.mock.muted,
-                        fontSize = 15.sp,
-                        fontFamily = Sans,
-                    )
-                }
-            },
-            containerColor = c.mock.panel,
+            onDismiss = { pendingDelete = null },
         )
     }
 }

@@ -1,5 +1,6 @@
 package com.closecode.build
 
+import java.io.File
 import java.util.concurrent.TimeUnit
 
 /**
@@ -27,6 +28,16 @@ internal object ProcessTree {
     }
 
     fun pid(process: Process): Long = pidOf(process)?.toLong() ?: -1L
+
+    /**
+     * Kills a process and its descendants by pid. Used for jobs left behind by an earlier app
+     * process, where there is no [Process] handle to wait on any more.
+     */
+    fun killPid(pid: Int) {
+        if (pid <= 0) return
+        if (!File("/proc/$pid").exists()) return
+        signal("KILL", (descendants(pid) + pid).distinct())
+    }
 
     private fun pidOf(process: Process): Int? = runCatching {
         val field = process.javaClass.getDeclaredField("pid").apply { isAccessible = true }

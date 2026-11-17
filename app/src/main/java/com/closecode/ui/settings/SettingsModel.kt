@@ -202,6 +202,7 @@ fun sections(
     githubLogin: String? = null,
     settings: Settings = Settings(),
     templateTab: TemplateTab? = null,
+    loaded: Boolean = true,
 ): List<Section> = listOf(
     Section(
         id = "general",
@@ -324,8 +325,12 @@ fun sections(
                 listOf(
                     Row.Language(
                         "Kotlin",
-                        if (live.toolchainStatus == "Ready") "Ready" else "Build tools needed",
-                        ready = live.toolchainStatus == "Ready",
+                        when {
+                            !loaded -> "Checking…"
+                            live.toolchainStatus == "Ready" -> "Ready"
+                            else -> "Build tools needed"
+                        },
+                        ready = loaded && live.toolchainStatus == "Ready",
                         id = SettingsAction.DOWNLOAD_TOOLCHAIN,
                     ),
                     Row.Language("TypeScript", "Ready", ready = true),
@@ -572,6 +577,14 @@ fun sections(
                 ),
             ),
         ),
+    ),
+    Section(
+        id = "build-settings",
+        label = "Build settings",
+        icon = "▷",
+        title = "Build settings",
+        blurb = "How builds behave on this phone, and how to free space.",
+        groups = listOf(),
     ),
     Section(
         id = "appearance",

@@ -135,6 +135,14 @@ class GitHubRemote(private val root: File) {
             val detail = rejected.joinToString("; ") { update ->
                 "${update.remoteName}: ${update.message ?: update.status.name}"
             }
+            if (detail.contains("workflow", ignoreCase = true)) {
+                throw GitHubException(
+                    "This push includes GitHub Actions workflow files, but the saved sign-in " +
+                        "does not have the workflow permission. Sign out and sign in again from " +
+                        "Settings > Git and GitHub, then push again.",
+                    403,
+                )
+            }
             throw GitHubException("Push rejected — $detail")
         }
         return if (updates.size == 1) "Pushed ${updates.first().remoteName}." else "Pushed ${updates.size} refs."

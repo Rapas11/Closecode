@@ -9,7 +9,16 @@ import java.net.URL
 import java.net.URLEncoder
 
 /** One HTTP response flattened to strings, so nothing above this line touches a stream. */
-data class HttpResponse(val code: Int, val body: String)
+data class HttpResponse(
+    val code: Int,
+    val body: String,
+    val headers: Map<String, String> = emptyMap(),
+)
+
+/** What GitHub says the current token can do. [known] is false when GitHub sent no scope header. */
+data class TokenScopes(val values: Set<String>, val known: Boolean) {
+    fun has(scope: String): Boolean = values.contains(scope)
+}
 
 /**
  * The network edge. Production uses [UrlConnectionTransport]; tests swap in a fake so the whole
@@ -125,6 +134,25 @@ class GitHubClient(private val http: HttpTransport = UrlConnectionTransport()) {
             login = json.requireString("login"),
             name = json.optionalString("name"),
             avatarUrl = json.optionalString("avatar_url"),
+        )
+    }
+
+    /**
+     * The OAuth scopes GitHub attached to [token]. The header is only present on the `/user`
+     * response, and a missing header means "unknown", not "no permissions".
+     */
+    fun tokenScopes(token: String): Result<TokenScopes> = runCatching {
+        val resp = http.get("$API/user", authorized(token))
+        bodyOrThrow(resp, "check your GitHub permissions")
+        val raw = resp.header("X-OAuth-Scopes")
+        TokenScopes(
+            values = raw
+                ?.split(',')
+                ?.map { it.trim() }
+                ?.filter { it.isNotEmpty() }
+                ?.toSet()
+                .orEmpty(),
+            known = raw != null,
         )
     }
 
@@ -253,7 +281,7 @@ class GitHubClient(private val http: HttpTransport = UrlConnectionTransport()) {
         const val API = "https://api.github.com"
         const val API_VERSION = "2022-11-28"
         const val USER_AGENT = "Closecode"
-        const val SCOPE = "repo read:user"
+        const val SCOPE = "repo read:user workflow"
         const val DEFAULT_INTERVAL = 5
 
         private const val DEVICE_GRANT_TYPE = "urn:ietf:params:oauth:grant-type:device_code"
@@ -263,6 +291,9 @@ class GitHubClient(private val http: HttpTransport = UrlConnectionTransport()) {
         private const val ERROR_DENIED = "access_denied"
     }
 }
+
+private fun HttpResponse.header(name: String): String? =
+    headers.entries.firstOrNull { it.key.equals(name, ignoreCase = true) }?.value
 
 /** Plain [HttpURLConnection] so no extra HTTP dependency ships with the app. */
 class UrlConnectionTransport : HttpTransport {
@@ -299,7 +330,12 @@ class UrlConnectionTransport : HttpTransport {
             val code = connection.responseCode
             val stream = if (code >= 400) connection.errorStream else connection.inputStream
             val text = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
-            return HttpResponse(code, text)
+            val responseHeaders = buildMap {
+                connection.headerFields.forEach { (key, values) ->
+                    if (key != null) put(key, values.joinToString(", "))
+                }
+            }
+            return HttpResponse(code, text, responseHeaders)
         } finally {
             connection.disconnect()
         }

@@ -211,15 +211,26 @@ internal object DeviceControl {
                 Intent(Intent.ACTION_DELETE, Uri.parse("package:$packageName"))
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
             )
-            CommandEnvelope.of(ok = true).apply {
-                addProperty("package", packageName)
-                addProperty("needsUser", true)
-                addProperty("note", "Android is showing its uninstall confirmation.")
-            }
+            uninstallNeedsUser(packageName)
         }.getOrElse {
             CommandEnvelope.failed(it.message ?: "Could not ask Android to uninstall.", code = "uninstall_failed")
         }
     }
+
+    /**
+     * Opening Android's uninstall screen is not an uninstall. The command reports that it is
+     * still waiting for the user, so an agent cannot claim the package was removed.
+     */
+    internal fun uninstallNeedsUser(packageName: String): JsonObject =
+        CommandEnvelope.failed(
+            "Android is showing its uninstall confirmation for $packageName. Confirm it on the phone.",
+            code = "needs_user",
+            remedy = "Confirm the system dialog, then run closecode app $packageName to verify.",
+        ).apply {
+            addProperty("package", packageName)
+            addProperty("needsUser", true)
+            addProperty("note", "Android is showing its uninstall confirmation.")
+        }
 
     private fun clearData(context: Context, arguments: List<String>): JsonObject {
         val packageName = arguments.firstOrNull { !it.startsWith("-") }
@@ -460,7 +471,11 @@ internal object DeviceControl {
         val rest = arguments.drop(1)
         val result = when (action) {
             "list", "ls" -> {
-                val target = resolve(root, rest.firstOrNull()) ?: root
+                val target = when (val path = resolveShared(root, rest.firstOrNull())) {
+                    is SharedPath.Ok -> path.file
+                    SharedPath.Missing -> root
+                    else -> return sharedPathError(root, "usage: closecode files list [path]", path)
+                }
                 val files = target.listFiles().orEmpty().map { file ->
                     JsonObject().apply {
                         addProperty("name", file.name)
@@ -475,8 +490,10 @@ internal object DeviceControl {
                 }
             }
             "read", "cat" -> {
-                val file = resolve(root, rest.firstOrNull())
-                    ?: return CommandEnvelope.failed("usage: closecode files read <path>", code = "usage")
+                val file = when (val path = resolveShared(root, rest.firstOrNull())) {
+                    is SharedPath.Ok -> path.file
+                    else -> return sharedPathError(root, "usage: closecode files read <path>", path)
+                }
                 if (!file.isFile) return CommandEnvelope.failed("Not a file: ${file.path}", code = "not_found")
                 CommandEnvelope.of(ok = true).apply {
                     addProperty("path", file.absolutePath)
@@ -484,8 +501,10 @@ internal object DeviceControl {
                 }
             }
             "write" -> {
-                val file = resolve(root, rest.firstOrNull())
-                    ?: return CommandEnvelope.failed("usage: closecode files write <path> <text>", code = "usage")
+                val file = when (val path = resolveShared(root, rest.firstOrNull())) {
+                    is SharedPath.Ok -> path.file
+                    else -> return sharedPathError(root, "usage: closecode files write <path> <text>", path)
+                }
                 file.parentFile?.mkdirs()
                 file.writeText(rest.drop(1).joinToString(" "))
                 CommandEnvelope.of(ok = true).apply {
@@ -494,6 +513,15 @@ internal object DeviceControl {
                 }
             }
             "share", "publish", "media-save" -> {
+                val file = when (val path = resolveShared(root, rest.firstOrNull())) {
+                    is SharedPath.Ok -> path.file
+                    else -> return sharedPathError(
+                        root,
+                        "usage: closecode files share <path> [--name NAME]",
+                        path,
+                    )
+                }
+                if (!file.isFile) return CommandEnvelope.failed("Not a file: ${file.path}", code = "not_found")
                 if (!arguments.contains("--yes")) {
                     return CommandEnvelope.failed(
                         "Publishing a file to shared storage needs confirmation.",
@@ -501,13 +529,22 @@ internal object DeviceControl {
                         remedy = "Re-run with --yes after checking the file.",
                     )
                 }
-                shareToMediaStore(context, root, rest)
+                shareToMediaStore(context, file, rest)
             }
             "media", "media-list" -> listMediaStore(context, rest)
             "uri", "media-read" -> readMediaStore(context, rest)
             "delete", "rm" -> {
-                val file = resolve(root, rest.firstOrNull())
-                    ?: return CommandEnvelope.failed("usage: closecode files delete <path> --yes", code = "usage")
+                val file = when (val path = resolveShared(root, rest.firstOrNull())) {
+                    is SharedPath.Ok -> path.file
+                    else -> return sharedPathError(
+                        root,
+                        "usage: closecode files delete <path> --yes",
+                        path,
+                    )
+                }
+                if (!file.exists()) {
+                    return CommandEnvelope.failed("No such file: ${file.path}", code = "not_found")
+                }
                 if (!arguments.contains("--yes")) {
                     return CommandEnvelope.failed(
                         "Deleting ${file.path} needs confirmation.",
@@ -537,10 +574,7 @@ internal object DeviceControl {
         return result
     }
 
-    private fun shareToMediaStore(context: Context, root: File, arguments: List<String>): JsonObject {
-        val source = resolve(root, arguments.firstOrNull())
-            ?: return CommandEnvelope.failed("usage: closecode files share <path> [--name NAME]", code = "usage")
-        if (!source.isFile) return CommandEnvelope.failed("Not a file: ${source.path}", code = "not_found")
+    private fun shareToMediaStore(context: Context, source: File, arguments: List<String>): JsonObject {
         val name = option(arguments, "--name") ?: source.name
         val mime = mimeType(name)
         val collection = when {
@@ -927,15 +961,46 @@ internal object DeviceControl {
         ).any { text.contains(it) }
     }
 
-    private fun resolve(root: File, raw: String?): File? {
-        if (raw.isNullOrBlank()) return root
+    internal sealed interface SharedPath {
+        data class Ok(val file: File) : SharedPath
+        data object Missing : SharedPath
+        data class Outside(val raw: String) : SharedPath
+        data class Invalid(val raw: String) : SharedPath
+    }
+
+    internal fun resolveShared(root: File, raw: String?): SharedPath {
+        if (raw.isNullOrBlank()) return SharedPath.Missing
         val candidate = if (File(raw).isAbsolute) File(raw) else File(root, raw)
-        val canonical = runCatching { candidate.canonicalFile }.getOrNull() ?: return null
+        val canonical = runCatching { candidate.canonicalFile }.getOrNull()
+            ?: return SharedPath.Invalid(raw)
         val rootPath = runCatching { root.canonicalPath }.getOrDefault(root.path)
-        return canonical.takeIf {
-            it.path == rootPath || it.path.startsWith(rootPath + File.separator)
+        return if (canonical.path == rootPath ||
+            canonical.path.startsWith(rootPath + File.separator)
+        ) {
+            SharedPath.Ok(canonical)
+        } else {
+            SharedPath.Outside(raw)
         }
     }
+
+    internal fun sharedPathError(root: File, usage: String, path: SharedPath): JsonObject =
+        when (path) {
+            SharedPath.Missing -> CommandEnvelope.failed(usage, code = "usage")
+            is SharedPath.Outside -> CommandEnvelope.failed(
+                "That path is outside CloseCode's shared folder: ${path.raw} " +
+                    "(shared folder: ${root.absolutePath})",
+                code = "outside_root",
+                remedy = "Use a path inside ${root.absolutePath}.",
+            ).apply { addProperty("root", root.absolutePath) }
+            is SharedPath.Invalid -> CommandEnvelope.failed(
+                "Could not resolve that path: ${path.raw}",
+                code = "invalid_path",
+            ).apply { addProperty("root", root.absolutePath) }
+            is SharedPath.Ok -> CommandEnvelope.failed(
+                "That path could not be used.",
+                code = "file_failed",
+            )
+        }
 
     private fun option(arguments: List<String>, name: String): String? {
         val index = arguments.indexOf(name)

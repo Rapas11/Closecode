@@ -48,9 +48,14 @@ class OpenCodeAgentMdTest {
         }
         // There is no `closecode git` on the phone: teaching it would break hands-free work.
         assertFalse(Regex("closecode git\\b").containsMatchIn(text))
-        // The wrapper is usable, but closecode build is the portable command.
-        assertTrue(text.contains("`./gradlew` also works"))
+        // The phone wrapper is usable, but closecode build is the portable command.
+        assertTrue(text.contains("`./gradlew.closecode` also works"))
         assertFalse(text.contains("Never run `./gradlew`"))
+        // Multi-step work must be planned, and app testing is the user's choice.
+        assertTrue(text.contains("`todowrite`"))
+        assertTrue(text.contains("Should I install and test this build"))
+        assertTrue(text.contains("I will test and report"))
+        assertTrue(text.contains("If the user denies a test or install command"))
     }
 
     @Test
@@ -139,6 +144,57 @@ class OpenCodeAgentMdTest {
         blocked.createNewFile()
 
         assertNull(OpenCodeAgentMd.install(blocked))
+    }
+
+    @Test
+    fun theGlobalCharterLivesInTheOpenCodeConfigDirectory() {
+        val configHome = Files.createTempDirectory("agentsmd-global").toFile()
+
+        assertEquals(
+            File(File(configHome, "opencode"), "AGENTS.md"),
+            OpenCodeAgentMd.globalFile(configHome),
+        )
+    }
+
+    @Test
+    fun aFirstGlobalInstallWritesTheCharter() {
+        val configHome = Files.createTempDirectory("agentsmd-global-first").toFile()
+
+        val written = OpenCodeAgentMd.installGlobal(configHome)
+
+        assertNotNull(written)
+        assertTrue(written!!.isFile)
+        assertEquals(
+            OpenCodeAgentMd.MARKER_BEGIN + "\n" +
+                OpenCodeAgentMd.globalSection() + OpenCodeAgentMd.MARKER_END + "\n",
+            written.readText(),
+        )
+    }
+
+    @Test
+    fun anExistingGlobalAgentsMdKeepsItsOwnTextFirst() {
+        val configHome = Files.createTempDirectory("agentsmd-global-existing").toFile()
+        val file = OpenCodeAgentMd.globalFile(configHome)
+        file.parentFile!!.mkdirs()
+        file.writeText("# My global rules\n\nBe careful.\n")
+
+        OpenCodeAgentMd.installGlobal(configHome)
+
+        val text = file.readText()
+        assertTrue(text.startsWith("# My global rules"))
+        assertTrue(text.indexOf("Be careful.") < text.indexOf("## CloseCode engineering charter"))
+        assertEquals(1, count(text, OpenCodeAgentMd.MARKER_BEGIN))
+    }
+
+    @Test
+    fun aSecondGlobalInstallIsStable() {
+        val configHome = Files.createTempDirectory("agentsmd-global-stable").toFile()
+        OpenCodeAgentMd.installGlobal(configHome)
+        val first = OpenCodeAgentMd.globalFile(configHome).readText()
+
+        OpenCodeAgentMd.installGlobal(configHome)
+
+        assertEquals(first, OpenCodeAgentMd.globalFile(configHome).readText())
     }
 
     private fun count(text: String, needle: String): Int = text.split(needle).size - 1

@@ -33,9 +33,7 @@ import androidx.compose.foundation.verticalScroll
 
 
 
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -379,7 +377,7 @@ private fun Headline(size: TextUnit) {
 
 @Composable
 fun HeroScreen(
-    onProjectCreated: (name: String, selection: SelectedTemplate, templateName: String, config: ProjectConfig) -> String?,
+    onProjectCreated: suspend (name: String, selection: SelectedTemplate, templateName: String, config: ProjectConfig) -> String?,
     onProjectCloned: (ProjectRecord) -> Unit,
     onOpenProject: (ProjectRecord) -> Unit,
     recentProjects: List<ProjectRecord> = emptyList(),
@@ -746,50 +744,16 @@ fun HeroScreen(
 
     if (pendingDelete != null) {
         val target = pendingDelete!!
-        AlertDialog(
-            onDismissRequest = { pendingDelete = null },
-            title = {
-                Text(
-                    text = "Delete ${target.name}?",
-                    color = c.mock.text,
-                    fontSize = 17.sp,
-                    fontFamily = Sans,
-                    fontWeight = FontWeight.SemiBold,
-                )
+        com.closecode.ui.settings.CcConfirmPopup(
+            title = "Delete ${target.name}?",
+            message = "This removes the project folder and everything in it. It cannot be undone.",
+            confirmText = "Delete",
+            destructive = true,
+            onConfirm = {
+                pendingDelete = null
+                onDeleteProject(target)
             },
-            text = {
-                Text(
-                    text = "This removes the project folder and everything in it. It cannot be undone.",
-                    color = c.mock.muted,
-                    fontSize = 14.sp,
-                    fontFamily = Sans,
-                )
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    pendingDelete = null
-                    onDeleteProject(target)
-                }) {
-                    Text(
-                        text = "Delete",
-                        color = c.mock.danger,
-                        fontSize = 15.sp,
-                        fontFamily = Sans,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { pendingDelete = null }) {
-                    Text(
-                        text = "Cancel",
-                        color = c.mock.muted,
-                        fontSize = 15.sp,
-                        fontFamily = Sans,
-                    )
-                }
-            },
-            containerColor = c.mock.panel,
+            onDismiss = { pendingDelete = null },
         )
     }
 

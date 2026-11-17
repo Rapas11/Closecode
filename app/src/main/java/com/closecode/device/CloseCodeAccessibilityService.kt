@@ -124,6 +124,10 @@ class CloseCodeAccessibilityService : AccessibilityService() {
 
     suspend fun tap(selector: UiSelector): Boolean {
         val node = find(selector) ?: return false
+        return tap(node)
+    }
+
+    suspend fun tap(node: AccessibilityNodeInfo): Boolean {
         if (node.isClickable && node.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
         val bounds = Rect()
         node.getBoundsInScreen(bounds)

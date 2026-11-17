@@ -5,6 +5,7 @@ import android.os.Build
 import android.os.SystemClock
 import com.closecode.control.CloseCodeControl
 import com.closecode.debug.DebugLog
+import com.closecode.mcp.CloseCodeMcp
 import com.closecode.tools.ShellEnvironment
 import com.closecode.tools.ShellToolsRepo
 import kotlinx.coroutines.CoroutineScope
@@ -725,6 +726,17 @@ object OpenCode {
         environment["XDG_CONFIG_HOME"] = configHome.absolutePath
         OpenCodeConfig.installOnce(configHome)
         OpenCodeConfig.ensureOpenToTheAgent(configHome)
+        OpenCodeConfig.ensureShellPolicy(configHome)
+        OpenCodeConfig.ensureMcpPolicy(configHome)
+        if (OpenCodeAgentMd.installGlobal(configHome) == null) {
+            DebugLog.crumb("AICO", "global AGENTS.md not written")
+        }
+        val mcp = CloseCodeMcp.start(context)
+        if (mcp == null) {
+            DebugLog.crumb("MCP", "server did not start")
+        } else if (!OpenCodeConfig.installMcp(configHome, mcp.port, mcp.token)) {
+            DebugLog.crumb("MCP", "config write failed")
+        }
         // Web search needs no API key, but OpenCode only loads its hosted web tools when one
         // of these flags is set. The fallback covers a provider whose search goes dry.
         environment["OPENCODE_ENABLE_EXA"] = "1"

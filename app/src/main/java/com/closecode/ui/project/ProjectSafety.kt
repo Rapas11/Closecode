@@ -63,11 +63,42 @@ internal object ProjectSafety {
         return slug
     }
 
+    /**
+     * A path may name a file or a folder inside the project, never the project itself. Deleting
+     * `.` used to resolve to the root and take the whole project with it.
+     */
+    fun ensureNotProjectRoot(root: File, target: File) {
+        if (target.canonicalFile == root.canonicalFile) {
+            throw ProjectPathException("Refusing to delete the project root.")
+        }
+    }
+
     fun ensureInProject(root: File, file: File) {
         val canonicalRoot = root.canonicalFile
         val canonical = file.canonicalFile
         if (canonical != canonicalRoot && !isUnder(canonicalRoot, canonical)) {
             throw ProjectPathException("Path is outside the project: ${file.name}")
+        }
+    }
+
+    /**
+     * Writes bytes the same way [writeAtomic] writes text: through a temporary file that is
+     * renamed into place, so a half-written file never sits in the project. Used for the
+     * images that come from the phone.
+     */
+    fun writeAtomicBytes(file: File, bytes: ByteArray) {
+        try {
+            file.parentFile?.mkdirs()
+            val temp = File(file.parentFile, "${file.name}.tmp")
+            temp.writeBytes(bytes)
+            if (!temp.renameTo(file)) {
+                file.delete()
+                if (!temp.renameTo(file)) {
+                    throw IOException("Could not replace ${file.name}")
+                }
+            }
+        } catch (error: IOException) {
+            throw IOException("Write failed for ${file.name}: ${error.message}", error)
         }
     }
 

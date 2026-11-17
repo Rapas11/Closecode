@@ -39,6 +39,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
@@ -352,6 +353,7 @@ internal fun IdeScreen(
         }
     }
     var explorerOpen by remember { mutableStateOf(false) }
+    var sourceControlOpen by remember { mutableStateOf(false) }
     var projectSwitcherOpen by remember { mutableStateOf(false) }
     // How many times the drawer has been opened: the hint line under the tree shows for the
     // first three opens, then never again.
@@ -376,13 +378,17 @@ internal fun IdeScreen(
             withContext(Dispatchers.Default) {
                 val snap = runCatching { com.closecode.ui.git.GitService(root).snapshot() }
                     .getOrNull()?.getOrNull() ?: com.closecode.ui.git.GitSnapshot.Empty
+                // Only the changes that belong to this project are shown. A path that points
+                // outside the repository is dropped, so one project can never show another's
+                // files.
+                val scoped = com.closecode.ui.git.GitScope.scoped(root, snap)
                 buildMap {
-                    snap.unstaged.forEach { put(it.path, statusKindOf(it.kind)) }
-                    snap.staged.forEach { put(it.path, statusKindOf(it.kind)) }
-                    snap.untracked.forEach {
+                    scoped.unstaged.forEach { put(it.path, statusKindOf(it.kind)) }
+                    scoped.staged.forEach { put(it.path, statusKindOf(it.kind)) }
+                    scoped.untracked.forEach {
                         put(it.path, com.closecode.ui.components.StatusKind.Untracked)
                     }
-                    snap.conflicts.forEach {
+                    scoped.conflicts.forEach {
                         put(it, com.closecode.ui.components.StatusKind.Modified)
                     }
                 }
@@ -418,10 +424,17 @@ internal fun IdeScreen(
     var prompt by remember { mutableStateOf<TreePrompt?>(null) }
     // The row a long press opened the in-place action card for.
     var fileCardTarget by remember { mutableStateOf<FileCardTarget?>(null) }
+    // The header's New file / New folder buttons open the same card straight into the name field.
+    var fileCardInitialMode by remember { mutableStateOf(FileCardMode.Menu) }
     // The folder a system picker should drop its contents into, and the pick itself. The picker's
     // callback only pairs the two up; the read and the write happen in the effect below, which
     // runs with the composition that is actually on screen.
     var importFolder by remember { mutableStateOf<String?>(null) }
+    // The images the user picked, and the folder they go into.
+    var pendingImages by remember { mutableStateOf<List<Uri>>(emptyList()) }
+    var pendingImageFolder by remember { mutableStateOf<String?>(null) }
+    // The picture the tree opened, shown full screen over the editor until Back closes it.
+    var imageViewer by remember { mutableStateOf<ProjectFile?>(null) }
     val pendingImport = remember { mutableStateOf<Pair<String, Uri>?>(null) }
     // Whether the clone route is on screen. It takes no token here: it reads the store itself and
     // writes it back when it re-authenticates, so the hand-off is just "open it" and there is no
@@ -511,6 +524,12 @@ internal fun IdeScreen(
     }
     var buildErrorCards by remember(slug) {
         mutableStateOf<List<ProjectDiagnostic>>(emptyList())
+    }
+    var buildOutput by remember(slug) { mutableStateOf<List<String>>(emptyList()) }
+    var buildFailed by remember(slug) { mutableStateOf(false) }
+    var buildFailureSummary by remember(slug) { mutableStateOf<String?>(null) }
+    val buildOutputBuffer = remember(slug) {
+        java.util.Collections.synchronizedList(mutableListOf<String>())
     }
     // The system's answer to our install session, wired into the state machine.
     DisposableEffect(slug) {
@@ -828,6 +847,11 @@ internal fun IdeScreen(
     fun dismissKeyboard() {
         navKeyboard?.hide()
         navFocus.clearFocus()
+    }
+    // The editor stays composed under the full-page panels, so a text field left focused there
+    // must not keep the keyboard up once another panel is in front of it.
+    LaunchedEffect(activePanel) {
+        if (activePanel != "Code") dismissKeyboard()
     }
 
     /**
@@ -1358,6 +1382,13 @@ internal fun IdeScreen(
     /** Opens a file in a tab, reading it only when it has not been read before. */
     fun openFile(file: ProjectFile) {
         if (file.kind == FileKind.Folder) return
+        // A picture has no text to edit, so it opens in the full-screen viewer instead of a
+        // code tab that could only say it is binary.
+        if (file.kind == FileKind.Image) {
+            selectedPath = file.path
+            imageViewer = file
+            return
+        }
         active = file.path
         selectedPath = file.path
         if (tabs.none { it.path == file.path }) tabs = tabs + file
@@ -1551,6 +1582,14 @@ internal fun IdeScreen(
         if (uri != null && folder != null) pendingImport.value = folder to uri
     }
 
+    // Images come from the phone's own gallery or files. The bytes are written as they are:
+    // a picture that goes through a text encoding comes out broken.
+    val imagePicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenMultipleDocuments(),
+    ) { uris ->
+        if (uris.isNotEmpty()) pendingImages = uris
+    }
+
     // The picker's callback only pairs a folder with a URI. Reading it, deciding it is text and
     // writing it into the project all happen here, where the composition on screen — and so the
     // tree, the tabs and the toast — is the current one.
@@ -1591,6 +1630,57 @@ internal fun IdeScreen(
                 toast = "Imported $leaf"
             }
             .onFailure { toast = it.message ?: "Could not import $name" }
+    }
+
+    // Images that were picked are written into the folder the tree is pointing at. One pick can
+    // hold several pictures, so every one is tried and the toast reports what actually landed.
+    LaunchedEffect(pendingImages) {
+        val uris = pendingImages
+        if (uris.isEmpty()) return@LaunchedEffect
+        pendingImages = emptyList()
+        val folder = pendingImageFolder ?: parentForSelection()
+        pendingImageFolder = null
+        val taken = diskTree.map { it.path }.toMutableSet()
+        var added = 0
+        var skipped = 0
+        var lastRelative: String? = null
+        for (uri in uris) {
+            val name = documentName(context, uri)?.substringAfterLast('/')
+                ?.takeIf { it.isNotBlank() } ?: "image.png"
+            val declared = documentSize(context, uri)
+            if (declared != null && declared > MAX_IMAGE_BYTES) {
+                skipped++
+                continue
+            }
+            val bytes = runCatching {
+                context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+            }.getOrNull()
+            if (bytes == null || bytes.size > MAX_IMAGE_BYTES) {
+                skipped++
+                continue
+            }
+            val leaf = uniqueLeafIn(folder, name) { candidate -> candidate in taken }
+            val relative = if (folder.isEmpty()) leaf else "$folder/$leaf"
+            runCatching { repository.createFileBytes(slug, relative, bytes) }
+                .onSuccess {
+                    taken += relative
+                    added++
+                    lastRelative = relative
+                }
+                .onFailure { skipped++ }
+        }
+        if (added > 0) {
+            ancestorFoldersOf(lastRelative.orEmpty()).forEach {
+                collapsedFolders = collapsedFolders - it
+            }
+            refreshTree()
+            lastRelative?.let { openFile(repository.entryFor(slug, it, isFolder = false)) }
+        }
+        toast = when {
+            added == 0 -> "No images were added"
+            skipped == 0 -> if (added == 1) "Added 1 image" else "Added $added images"
+            else -> "Added $added, skipped $skipped"
+        }
     }
 
     /**
@@ -1677,6 +1767,10 @@ internal fun IdeScreen(
         if (!building) return@LaunchedEffect
         buildBlocked = null
         buildErrorCards = emptyList()
+        buildOutput = emptyList()
+        buildFailed = false
+        buildFailureSummary = null
+        synchronized(buildOutputBuffer) { buildOutputBuffer.clear() }
         hasBuilt = false
         buildProgress = 0f
         buildPhase = BuildPhase.SYMBOLS
@@ -1738,7 +1832,27 @@ internal fun IdeScreen(
             gradle = setup.gradle,
             setupCommand = if (useGradle) "closecode setup --gradle" else "closecode setup --all",
             context = context,
+            onLog = { line ->
+                synchronized(buildOutputBuffer) {
+                    buildOutputBuffer.add(line)
+                    if (buildOutputBuffer.size > 4000) buildOutputBuffer.removeAt(0)
+                }
+            },
         )
+        buildOutput = synchronized(buildOutputBuffer) { buildOutputBuffer.toList() }
+        buildFailed = outcome !is com.closecode.build.BuildOutcome.Built &&
+            outcome !is com.closecode.build.BuildOutcome.Cancelled
+        buildFailureSummary = when (outcome) {
+            is com.closecode.build.BuildOutcome.Blocked -> {
+                "Project setup is incomplete (${outcome.findings.count { it.severity == com.closecode.build.ProjectCheck.Severity.Error }} items)."
+            }
+            is com.closecode.build.BuildOutcome.NeedsSetup -> "Build tools are not ready."
+            is com.closecode.build.BuildOutcome.CompileFailed -> {
+                "${outcome.diagnostics.size} compile ${if (outcome.diagnostics.size == 1) "error" else "errors"}."
+            }
+            is com.closecode.build.BuildOutcome.Failed -> outcome.message
+            else -> null
+        }
         when (outcome) {
             is com.closecode.build.BuildOutcome.Blocked -> {
                 val errors = outcome.findings
@@ -1994,6 +2108,7 @@ internal fun IdeScreen(
             "commitDiff".takeIf { commitDiff != null },
             "commit".takeIf { commitOpen != null },
             "history".takeIf { historyOpen },
+            "sourceControl".takeIf { sourceControlOpen },
             "buildLog".takeIf { buildLogOpen },
             "findReturn".takeIf { findReturn },
         ).joinToString("+").ifEmpty { "none" }
@@ -2112,6 +2227,10 @@ internal fun IdeScreen(
             historyOpen -> {
                 BackLog.press("main", "${backState()} branch=history")
                 historyOpen = false
+            }
+            sourceControlOpen -> {
+                BackLog.press("main", "${backState()} branch=sourceControl")
+                sourceControlOpen = false
             }
             buildLogOpen -> {
                 BackLog.press("main", "${backState()} branch=buildLog")
@@ -2383,11 +2502,25 @@ internal fun IdeScreen(
                     tab = explorerTab,
                     gitRevision = gitRevision,
                     onTab = { explorerTab = it },
-                    onCreateFile = {
-                        prompt = TreePrompt.New(isFolder = false, parent = parentForSelection())
+                    onCreateFile = { anchor ->
+                        val parent = parentForSelection()
+                        fileCardInitialMode = FileCardMode.NewFile
+                        fileCardTarget = FileCardTarget(
+                            path = parent,
+                            name = parent.substringAfterLast('/').ifEmpty { projectName },
+                            isFolder = true,
+                            anchor = anchor,
+                        )
                     },
-                    onCreateFolder = {
-                        prompt = TreePrompt.New(isFolder = true, parent = parentForSelection())
+                    onCreateFolder = { anchor ->
+                        val parent = parentForSelection()
+                        fileCardInitialMode = FileCardMode.NewFolder
+                        fileCardTarget = FileCardTarget(
+                            path = parent,
+                            name = parent.substringAfterLast('/').ifEmpty { projectName },
+                            isFolder = true,
+                            anchor = anchor,
+                        )
                     },
                     onRefresh = { refreshTree() },
                     onCollapseAll = {
@@ -2407,11 +2540,18 @@ internal fun IdeScreen(
                     // One letter per changed path, so the map's size is the tab's
                     // count bubble: no second source to drift apart from.
                     changeCount = gitLetters.size,
-                                            onDiff = { diffPath = it },
-                                            onCommitDiff = { id, path -> commitDiff = id to path },
-                                            onHistory = { historyOpen = true },
-                                            onCommitOpen = { commitOpen = it },
+                                            onDiff = { diffPath = it; explorerOpen = false },
+                                            onCommitDiff = { id, path ->
+                                                commitDiff = id to path
+                                                explorerOpen = false
+                                            },
+                                            onHistory = { historyOpen = true; explorerOpen = false },
+                                            onCommitOpen = { commitOpen = it; explorerOpen = false },
                     onFileLongPress = { file, anchor ->
+                        // The pressed row becomes the working point, so a new file made
+                        // from the header lands where the menu would have put it.
+                        selectedPath = file.path
+                        fileCardInitialMode = FileCardMode.Menu
                         fileCardTarget = FileCardTarget(
                             path = file.path,
                             name = file.name,
@@ -2432,6 +2572,10 @@ internal fun IdeScreen(
                         }
                     },
                     onCloneRequest = { cloneOpen = true },
+                    onOpenSourceControl = {
+                        explorerOpen = false
+                        sourceControlOpen = true
+                    },
                     githubTokenEpoch = gitTokenEpoch,
                     projectRoot = runCatching { repository.projectDir(slug) }.getOrNull(),
                     onClose = { explorerOpen = false },
@@ -2476,8 +2620,200 @@ internal fun IdeScreen(
                 .pinchToZoom { scale -> editorScale = (editorScale * scale).coerceIn(EditorScaleRange) }
         ) {
 
-            when (activePanel) {
-                "AI" -> Column(Modifier.weight(1f).fillMaxWidth()) {
+            Box(Modifier.weight(1f).fillMaxWidth()) {
+                // The editor stays composed when another panel is in front of it. The
+                // full-page panels below are drawn over it, so coming back is a warm resume
+                // rather than rebuilding the editor and its analysis from scratch.
+                Column(
+                    Modifier
+                        .fillMaxSize()
+                        .alpha(
+                            if (activePanel == "Code" || activePanel == "Preview" || activePanel == "Blocks") {
+                                1f
+                            } else {
+                                0f
+                            },
+                        )
+                        .windowInsetsPadding(WindowInsets.statusBars),
+                ) {
+                    // Code, the block editor and Preview share one path bar, so the way back to the
+                    // code is always one `<>` tap away.
+                    IdePathBar(
+                        filePath = activeFile?.path ?: active,
+                        canUndo = canUndo,
+                        canRedo = canRedo,
+                        onUndo = { undoRequest++ },
+                        onRedo = { redoRequest++ },
+                        onRun = ::openRunSheet,
+                    )
+                    Box(Modifier.weight(1f).fillMaxWidth()) {
+                        // Spec: the drawer and the editor share one row, with the tap-outside scrim
+                        // sitting over whatever the editor does not use.
+                        //
+                        // `fillMaxWidth` is load bearing, not decoration. Both children below ask to
+                        // `matchParentSize`, and a Compose child that does that is deliberately
+                        // *excluded* from helping decide how big its parent is — it matches the
+                        // parent rather than measuring it. `weight` only fills the main axis, which
+                        // in a Column is the height. So without this one word the Box had nothing
+                        // telling it a width, collapsed to zero, and took the tab strip, the line
+                        // numbers, the code and the drawer with it: the editor area went black while
+                        // the bars above and below it carried on drawing, because those sit outside
+                        // this Box. Deleting this line puts that back exactly as it was.
+                        Box(
+                            Modifier
+                                .fillMaxSize()
+                                .alpha(if (activePanel == "Code") 1f else 0f),
+                        ) {
+                            Row(Modifier.matchParentSize()) {
+                                IdeEditorArea(
+                                    modifier = Modifier.weight(1f),
+                                    tabs = tabs,
+                                    active = active,
+                                    language = language,
+                                    onAskDiagnostic = { name, line, message ->
+                                        askAiFromDiagnostic(name, line, message)
+                                    },
+                                    contentFor = { path -> liveBuffers[path] ?: diskContents[path] ?: "" },
+                                    onSelectTab = { path ->
+                                        dismissKeyboard()
+                                        active = path
+                                        selectedPath = path
+                                    },
+                                    onCloseTab = { path ->
+                                        tabs = tabs.filterNot { it.path == path }
+                                        if (active == path) {
+                                            active = tabs.lastOrNull()?.path.orEmpty()
+                                            selectedPath = tabs.lastOrNull()?.path
+                                        }
+                                    },
+                                    onCloseOthers = { path ->
+                                        tabs = tabs.filter { it.path == path }
+                                        if (active != path) {
+                                            active = path
+                                            selectedPath = tabs.firstOrNull()?.path
+                                        }
+                                    },
+                                    onCloseAll = {
+                                        tabs = emptyList()
+                                        active = ""
+                                        selectedPath = null
+                                    },
+                                    onBufferChange = { text ->
+                                        // The editor reports its opening seed too. An empty
+                                        // report is only the reader's edit when this buffer
+                                        // already held text and they deleted all of it. At any
+                                        // other time it is a seed, and keeping it would let auto
+                                        // save overwrite the file once the read lands.
+                                        val edited = liveBuffers[active]?.isNotEmpty() == true
+                                        if (text.isNotEmpty() || edited) {
+                                            liveBuffers[active] = text
+                                            noteContent(active)
+                                        }
+                                    },
+                                    onToast = { text -> toast = text },
+                                    dirtyOf = ::isDirtyTab,
+                                    problemSheetLine = problemSheet,
+                                    activeKind = activeFile?.kind,
+                                    formatRequest = formatRequest,
+                                    formatSelectionRequest = formatSelectionRequest,
+                                    problemSheetScope = problemSheetScope,
+                                    projectDiagnostics = projectErrorList,
+                                    onOpenProjectFile = { name ->
+                                        diskTree.firstOrNull { it.name == name }?.let { openFile(it) }
+                                    },
+                                    onSelectionFormat = { formatSelectionRequest++ },
+                                    undoRequest = undoRequest,
+                                    redoRequest = redoRequest,
+                                    sourceRevision = sourceRevision,
+                                    caretRequest = caretRequest,
+                                    onCaretChange = { editorCaret = it },
+                                    projectSymbols = projectNames,
+                                    onSaveRequest = { saveActiveFile() },
+                                    relativePath = activeFile?.path,
+                                    projectRoot = runCatching { repository.projectDir(slug) }.getOrNull(),
+                                    initialCaret = restoredCaret,
+                                    initialScroll = restoredScroll,
+                                    onPlaceChange = { caret, scroll ->
+                                        kvStore.putString(
+                                            "restore_caret_$projectId",
+                                            caret.entries.joinToString("") { "${it.key}${it.value}" },
+                                        )
+                                        kvStore.putString(
+                                            "restore_scroll_$projectId",
+                                            scroll.entries.joinToString("") {
+                                                "${it.key}${it.value.first},${it.value.second}"
+                                            },
+                                        )
+                                    },
+                                    onHistoryState = { undo, redo ->
+                                        canUndo = undo
+                                        canRedo = redo
+                                    },
+                                    onSuggestionsOpen = { suggestionsOpen = it },
+                                    showToolRow = showToolRow(imeOpen, suggestionsOpen),
+                                    imeOpen = imeOpen,
+                                    editorScale = editorScale,
+                                )
+                            }
+
+                        }
+                        when (activePanel) {
+                            "Preview" -> IdePreviewPanel(
+                                fileName = activeName,
+                                fileKind = activeFile?.kind,
+                                projectPath = activeFile?.path.orEmpty(),
+                                loader = { path ->
+                                    runCatching { repository.readFile(slug, path) }.getOrNull()
+                                },
+                                binaryLoader = { path ->
+                                    runCatching { repository.readFileBytes(slug, path) }.getOrNull()
+                                },
+                                diskTree = diskTree,
+                                projectRepository = repository,
+                                refreshToken = previewRefresh,
+                                onRefresh = { previewRefresh++ },
+                                projectRoot = runCatching { repository.projectDir(slug) }.getOrNull(),
+                                previewSetup = previewSetup,
+                                // A console source link closes the preview and lands the caret on
+                                // its line, through the same reseed every other jump uses.
+                                onOpenFile = { path, line ->
+                                    diskTree.firstOrNull { it.path == path }?.let { file ->
+                                        openFile(file)
+                                        val text = liveBuffers[file.path]
+                                            ?: diskContents[file.path].orEmpty()
+                                        caretRequest = offsetOfLine(text, line)
+                                        sourceRevision++
+                                        activePanel = "Code"
+                                    }
+                                },
+                                // Preview cards fail on project errors, matched by file name the
+                                // same way the sweep reports them.
+                                previewErrors = projectErrorList,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                            "Blocks" -> IdeBlockPanel(
+                                fileName = activeName,
+                                language = language,
+                                source = liveBuffers[active] ?: diskContents[active].orEmpty(),
+                                onChange = { next ->
+                                    // The editor owns the text field, so the rewrite is handed over as
+                                    // a revision it re-seeds from rather than as a mutation it has to
+                                    // notice mid-edit. A reorder does not care where the caret was, so
+                                    // the caret falls back to the end of the code.
+                                    liveBuffers[active] = next
+                                    noteContent(active)
+                                    caretRequest = -1
+                                    sourceRevision++
+                                },
+                                onAddBlock = { addBlockOpen = true },
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                            else -> Unit
+                        }
+                    }
+                }
+                when (activePanel) {
+                "AI" -> Column(Modifier.fillMaxSize()) {
                     IdeFullPageBar(title = "AI", onBack = ::handleBackPress)
                     OpenCodeTab(
                         projectName = projectName,
@@ -2491,7 +2827,7 @@ internal fun IdeScreen(
                 "Logcat" -> IdeLogcatPanel(
                     lines = logLines,
                     onBack = ::handleBackPress,
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.fillMaxSize(),
                     appPackage = lastOpenedPackage
                         ?: (installState as? com.closecode.build.InstallState.Installed)
                             ?.packageName,
@@ -2569,7 +2905,7 @@ internal fun IdeScreen(
                     },
                     onAskAi = { row -> askAiFromDiagnostic(row.fileName, row.diagnostic.line, row.diagnostic.message) },
                     onBack = ::handleBackPress,
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.fillMaxSize(),
                     apkName = builtApk?.let { file ->
                         val kb = (file.length() + 512) / 1024
                         "${file.name} · $kb KB"
@@ -2687,185 +3023,10 @@ internal fun IdeScreen(
                     onFilesChanged = { refreshTree() },
                     onOpenTerminalSettings = onOpenTerminalSettings,
                     onBack = ::handleBackPress,
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.fillMaxSize(),
                 )
                 }
-                else -> Column(
-                    Modifier
-                        .weight(1f)
-                        .fillMaxWidth()
-                        .windowInsetsPadding(WindowInsets.statusBars),
-                ) {
-                    // Code, the block editor and Preview share one path bar, so the way back to the
-                    // code is always one `<>` tap away.
-                    IdePathBar(
-                        filePath = activeFile?.path ?: active,
-                        canUndo = canUndo,
-                        canRedo = canRedo,
-                        onUndo = { undoRequest++ },
-                        onRedo = { redoRequest++ },
-                        onRun = ::openRunSheet,
-                    )
-                    when (activePanel) {
-                        "Preview" -> IdePreviewPanel(
-                            fileName = activeName,
-                            fileKind = activeFile?.kind,
-                            projectPath = activeFile?.path.orEmpty(),
-                            loader = { path ->
-                                runCatching { repository.readFile(slug, path) }.getOrNull()
-                            },
-                            binaryLoader = { path ->
-                                runCatching { repository.readFileBytes(slug, path) }.getOrNull()
-                            },
-                            diskTree = diskTree,
-                            projectRepository = repository,
-                            refreshToken = previewRefresh,
-                            onRefresh = { previewRefresh++ },
-                            projectRoot = runCatching { repository.projectDir(slug) }.getOrNull(),
-                            previewSetup = previewSetup,
-                            // A console source link closes the preview and lands the caret on
-                            // its line, through the same reseed every other jump uses.
-                            onOpenFile = { path, line ->
-                                diskTree.firstOrNull { it.path == path }?.let { file ->
-                                    openFile(file)
-                                    val text = liveBuffers[file.path]
-                                        ?: diskContents[file.path].orEmpty()
-                                    caretRequest = offsetOfLine(text, line)
-                                    sourceRevision++
-                                    activePanel = "Code"
-                                }
-                            },
-                            // Preview cards fail on project errors, matched by file name the
-                            // same way the sweep reports them.
-                            previewErrors = projectErrorList,
-                            modifier = Modifier.weight(1f),
-                        )
-
-                        "Blocks" -> IdeBlockPanel(
-                            fileName = activeName,
-                            language = language,
-                            source = liveBuffers[active] ?: diskContents[active].orEmpty(),
-                            onChange = { next ->
-                                // The editor owns the text field, so the rewrite is handed over as
-                                // a revision it re-seeds from rather than as a mutation it has to
-                                // notice mid-edit. A reorder does not care where the caret was, so
-                                // the caret falls back to the end of the code.
-                                liveBuffers[active] = next
-                                noteContent(active)
-                                caretRequest = -1
-                                sourceRevision++
-                            },
-                            onAddBlock = { addBlockOpen = true },
-                            modifier = Modifier.weight(1f),
-                        )
-
-                        // Spec: the drawer and the editor share one row, with the tap-outside scrim
-                        // sitting over whatever the editor does not use.
-                        //
-                        // `fillMaxWidth` is load bearing, not decoration. Both children below ask to
-                        // `matchParentSize`, and a Compose child that does that is deliberately
-                        // *excluded* from helping decide how big its parent is — it matches the
-                        // parent rather than measuring it. `weight` only fills the main axis, which
-                        // in a Column is the height. So without this one word the Box had nothing
-                        // telling it a width, collapsed to zero, and took the tab strip, the line
-                        // numbers, the code and the drawer with it: the editor area went black while
-                        // the bars above and below it carried on drawing, because those sit outside
-                        // this Box. Deleting this line puts that back exactly as it was.
-                        else -> Box(Modifier.weight(1f).fillMaxWidth()) {
-                            Row(Modifier.matchParentSize()) {
-                                IdeEditorArea(
-                                    modifier = Modifier.weight(1f),
-                                    tabs = tabs,
-                                    active = active,
-                                    language = language,
-                                    onAskDiagnostic = { name, line, message ->
-                                        askAiFromDiagnostic(name, line, message)
-                                    },
-                                    contentFor = { path -> liveBuffers[path] ?: diskContents[path] ?: "" },
-                                    onSelectTab = { path ->
-                                        dismissKeyboard()
-                                        active = path
-                                        selectedPath = path
-                                    },
-                                    onCloseTab = { path ->
-                                        tabs = tabs.filterNot { it.path == path }
-                                        if (active == path) {
-                                            active = tabs.lastOrNull()?.path.orEmpty()
-                                            selectedPath = tabs.lastOrNull()?.path
-                                        }
-                                    },
-                                    onCloseOthers = { path ->
-                                        tabs = tabs.filter { it.path == path }
-                                        if (active != path) {
-                                            active = path
-                                            selectedPath = tabs.firstOrNull()?.path
-                                        }
-                                    },
-                                    onCloseAll = {
-                                        tabs = emptyList()
-                                        active = ""
-                                        selectedPath = null
-                                    },
-                                    onBufferChange = { text ->
-                                        // The editor reports its opening seed too. An empty
-                                        // report is only the reader's edit when this buffer
-                                        // already held text and they deleted all of it. At any
-                                        // other time it is a seed, and keeping it would let auto
-                                        // save overwrite the file once the read lands.
-                                        val edited = liveBuffers[active]?.isNotEmpty() == true
-                                        if (text.isNotEmpty() || edited) {
-                                            liveBuffers[active] = text
-                                            noteContent(active)
-                                        }
-                                    },
-                                    onToast = { text -> toast = text },
-                                    dirtyOf = ::isDirtyTab,
-                                    problemSheetLine = problemSheet,
-                                    activeKind = activeFile?.kind,
-                                    formatRequest = formatRequest,
-                                    formatSelectionRequest = formatSelectionRequest,
-                                    problemSheetScope = problemSheetScope,
-                                    projectDiagnostics = projectErrorList,
-                                    onOpenProjectFile = { name ->
-                                        diskTree.firstOrNull { it.name == name }?.let { openFile(it) }
-                                    },
-                                    onSelectionFormat = { formatSelectionRequest++ },
-                                    undoRequest = undoRequest,
-                                    redoRequest = redoRequest,
-                                    sourceRevision = sourceRevision,
-                                    caretRequest = caretRequest,
-                                    onCaretChange = { editorCaret = it },
-                                    projectSymbols = projectNames,
-                                    onSaveRequest = { saveActiveFile() },
-                                    relativePath = activeFile?.path,
-                                    projectRoot = runCatching { repository.projectDir(slug) }.getOrNull(),
-                                    initialCaret = restoredCaret,
-                                    initialScroll = restoredScroll,
-                                    onPlaceChange = { caret, scroll ->
-                                        kvStore.putString(
-                                            "restore_caret_$projectId",
-                                            caret.entries.joinToString("") { "${it.key}${it.value}" },
-                                        )
-                                        kvStore.putString(
-                                            "restore_scroll_$projectId",
-                                            scroll.entries.joinToString("") {
-                                                "${it.key}${it.value.first},${it.value.second}"
-                                            },
-                                        )
-                                    },
-                                    onHistoryState = { undo, redo ->
-                                        canUndo = undo
-                                        canRedo = redo
-                                    },
-                                    onSuggestionsOpen = { suggestionsOpen = it },
-                                    showToolRow = showToolRow(imeOpen, suggestionsOpen),
-                                    imeOpen = imeOpen,
-                                    editorScale = editorScale,
-                                )
-                            }
-
-                        }
-                    }
+                    else -> Unit
                 }
             }
 
@@ -3433,7 +3594,20 @@ internal fun IdeScreen(
                 },
                 onDuplicate = { t -> cardTargetFile(t)?.let { duplicateEntry(it) } },
                 onDelete = { t -> cardTargetFile(t)?.let { deleteEntry(it, reportError = false) } },
-                onDismiss = { fileCardTarget = null },
+                onUploadImage = { t ->
+                    // A folder takes the picture; a file puts it beside itself.
+                    pendingImageFolder = if (t.isFolder) {
+                        t.path
+                    } else {
+                        t.path.substringBeforeLast('/', "")
+                    }
+                    imagePicker.launch(arrayOf("image/*"))
+                },
+                onDismiss = {
+                    fileCardTarget = null
+                    fileCardInitialMode = FileCardMode.Menu
+                },
+                initialMode = fileCardInitialMode,
             )
         }
 
@@ -3533,26 +3707,18 @@ internal fun IdeScreen(
             )
         }
 
-        diffPath?.let { path ->
-            DiffScreen(
+        // Later overlays draw on top. History sits under a commit, and a diff sits over both,
+        // so opening a file from an older commit can never disappear behind the history page.
+        if (sourceControlOpen) {
+            GitSourceControlPage(
+                projectName = projectName,
                 projectRoot = runCatching { repository.projectDir(slug) }.getOrNull(),
-                path = path,
+                revision = gitRevision,
                 onBack = ::handleBackPress,
-                onOpenFile = {
-                    diskTree.firstOrNull { it.path == path }?.let { file ->
-                        openFile(file)
-                        diffPath = null
-                    }
-                },
-            )
-        }
-
-        commitDiff?.let { (id, path) ->
-            DiffScreen(
-                projectRoot = runCatching { repository.projectDir(slug) }.getOrNull(),
-                path = path,
-                onBack = ::handleBackPress,
-                commitId = id,
+                onDiff = { diffPath = it },
+                onCommitDiff = { id, path -> commitDiff = id to path },
+                onHistory = { historyOpen = true },
+                onCommitOpen = { commitOpen = it },
             )
         }
 
@@ -3581,11 +3747,37 @@ internal fun IdeScreen(
             )
         }
 
+        diffPath?.let { path ->
+            DiffScreen(
+                projectRoot = runCatching { repository.projectDir(slug) }.getOrNull(),
+                path = path,
+                onBack = ::handleBackPress,
+                onOpenFile = {
+                    diskTree.firstOrNull { it.path == path }?.let { file ->
+                        openFile(file)
+                        diffPath = null
+                    }
+                },
+            )
+        }
+
+        commitDiff?.let { (id, path) ->
+            DiffScreen(
+                projectRoot = runCatching { repository.projectDir(slug) }.getOrNull(),
+                path = path,
+                onBack = ::handleBackPress,
+                commitId = id,
+            )
+        }
+
         if (buildLogOpen) {
             BuildLogScreen(
-                errors = projectErrorList,
-                warnings = projectWarningList,
+                errors = buildErrorCards,
+                warnings = emptyList(),
                 elapsedMs = buildElapsedMs,
+                output = buildOutput,
+                failed = buildFailed,
+                summary = buildFailureSummary,
                 onOpenFile = { name, line ->
                     diskTree.firstOrNull { it.name == name }?.let { file ->
                         openFile(file)
@@ -3673,6 +3865,16 @@ internal fun IdeScreen(
                     }
                 }
             }
+        }
+
+        imageViewer?.let { file ->
+            IdeImageViewer(
+                name = file.name,
+                loader = {
+                    runCatching { repository.readFileBytes(slug, file.path) }.getOrNull()
+                },
+                onClose = { imageViewer = null },
+            )
         }
     }
 }
@@ -4068,6 +4270,9 @@ private val ImportMimeTypes = arrayOf(
 /** Matches the editor's own read ceiling: a file this app will not open is not one it imports. */
 private const val MAX_IMPORT_BYTES = 8 * 1024 * 1024
 
+// A picture from the phone's camera roll can be much bigger than a text file.
+private const val MAX_IMAGE_BYTES = 24 * 1024 * 1024
+
 /** How much of a pick is inspected before deciding it is not text. One page is enough. */
 private const val MAX_IMPORT_PROBE = 8 * 1024
 
@@ -4289,8 +4494,8 @@ private fun IdeExplorer(
     tab: String,
     gitRevision: Int,
     onTab: (String) -> Unit,
-    onCreateFile: () -> Unit,
-    onCreateFolder: () -> Unit,
+    onCreateFile: (IntOffset) -> Unit,
+    onCreateFolder: (IntOffset) -> Unit,
     onRefresh: () -> Unit,
     onCollapseAll: () -> Unit,
     showGenerated: Boolean,
@@ -4307,6 +4512,8 @@ private fun IdeExplorer(
     // Carried through to the GitHub tab: it only says *when* a clone should start. The route that
     // runs one is full-screen, so it lives at screen level, and only the screen has room for it.
     onCloneRequest: () -> Unit,
+    // Opens the full-screen Source control page from the GitHub panel header.
+    onOpenSourceControl: () -> Unit = {},
     // Staged plus unstaged plus untracked: the Source Control tab's count bubble.
     changeCount: Int,
     // Opens a unified diff of the tapped change row. The route lives at screen level.
@@ -4381,10 +4588,14 @@ private fun IdeExplorer(
             .clip(RoundedCornerShape(topStart = 26.dp))
             .background(cc.panel)
             .windowInsetsPadding(WindowInsets.statusBars)
+            .navigationBarsPadding()
+            .imePadding()
             .clipToBounds(),
     ) {
     Column(Modifier.fillMaxSize()) {
         if (tab == FilesTab) {
+        var newFileAnchor by remember { mutableStateOf(IntOffset.Zero) }
+        var newFolderAnchor by remember { mutableStateOf(IntOffset.Zero) }
         Row(
             Modifier
                 .fillMaxWidth()
@@ -4413,12 +4624,26 @@ private fun IdeExplorer(
             com.closecode.ui.components.HeaderAction(
                 icon = "plus",
                 label = "New file",
-                onClick = onCreateFile,
+                modifier = Modifier.onGloballyPositioned { coords ->
+                    val p = coords.positionInWindow()
+                    newFileAnchor = IntOffset(
+                        p.x.roundToInt(),
+                        (p.y + coords.size.height).roundToInt(),
+                    )
+                },
+                onClick = { onCreateFile(newFileAnchor) },
             )
             com.closecode.ui.components.HeaderAction(
                 icon = "folder",
                 label = "New folder",
-                onClick = onCreateFolder,
+                modifier = Modifier.onGloballyPositioned { coords ->
+                    val p = coords.positionInWindow()
+                    newFolderAnchor = IntOffset(
+                        p.x.roundToInt(),
+                        (p.y + coords.size.height).roundToInt(),
+                    )
+                },
+                onClick = { onCreateFolder(newFolderAnchor) },
             )
         }
         Row(
@@ -4538,7 +4763,7 @@ private fun IdeExplorer(
                                 title = "This folder is empty",
                                 subtitle = "Create a file or a folder.",
                                 actionText = "New file",
-                                onAction = onCreateFile,
+                                onAction = { onCreateFile(IntOffset.Zero) },
                             )
                         }
                     }
@@ -4587,8 +4812,9 @@ private fun IdeExplorer(
                 if (hintVisible && rows.isNotEmpty()) {
                     item(key = "hint") {
                         Text(
-                            text = "Tap a file to open it. Long press for Rename, Duplicate, " +
-                                "Copy path and Delete. The letter on the right is the Git status.",
+                            text = "Tap a file to open it. Long press for Upload image, " +
+                                "Rename, Duplicate and Delete. The letter on the right is the " +
+                                "Git status.",
                             color = cc.faint,
                             fontSize = 11.sp,
                             fontFamily = Sans,
@@ -4608,6 +4834,7 @@ private fun IdeExplorer(
                 onCommitDiff = onCommitDiff,
                 onHistory = onHistory,
                 onCommitOpen = onCommitOpen,
+                onOpenSourceControl = onOpenSourceControl,
                 // One modifier or the other, never both. Appending `size(0.dp)` after
                 // `width(...).fillMaxHeight()` could not work: those hand the child an incoming
                 // minimum of full width by full height, `size` is enforce-incoming, so the zero was
@@ -4622,9 +4849,9 @@ private fun IdeExplorer(
                 },
             )
         }
-        // v7: the run card floats above the panel's bottom; the panel only reserves its
-        // strip so the last rows of either tab are never hidden behind it.
-        Spacer(Modifier.height(76.dp))
+        // v7: the run card floats above the Files panel's bottom, so only that tab reserves
+        // its strip. Source Control uses the full height for its own commit controls.
+        if (tab == FilesTab) Spacer(Modifier.height(76.dp))
     }
         // Files, like every side panel, floats the run card. The Source Control tab does not
         // (its commit controls own the bottom strip).

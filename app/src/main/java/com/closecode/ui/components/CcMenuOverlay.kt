@@ -105,6 +105,7 @@ fun CcMenuItem(
     onClick: () -> Unit,
     destructive: Boolean = false,
     iconVisible: Boolean = true,
+    hint: String? = null,
 ) {
     val cc = LocalCcColors.current
     val colour = if (destructive) cc.red else cc.text2
@@ -128,7 +129,17 @@ fun CcMenuItem(
             fontWeight = FontWeight.Medium,
             maxLines = 1,
             overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
         )
+        if (hint != null) {
+            Text(
+                text = hint,
+                color = cc.muted,
+                fontSize = 10.5.sp,
+                fontFamily = com.closecode.ui.theme.Sans,
+                maxLines = 1,
+            )
+        }
     }
 }
 

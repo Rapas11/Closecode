@@ -103,6 +103,21 @@ object OptionalPacks {
         ),
     )
 
+    /**
+     * The single bundle the Settings screen installs. It carries the media tools and every
+     * language pack in one prefix, so a user downloads and removes them once, not eleven
+     * times. The per-pack entries stay for the CLI, which installs one at a time.
+     */
+    val bundle = OptionalPack(
+        id = "optional",
+        label = "Optional tools",
+        description = "ffmpeg, sqlite3, ImageMagick and the language packs",
+        asset = "shell-optional.json",
+        prefix = "opt",
+        home = "hopt",
+        cachePrefix = "optional-tools",
+    )
+
     val all: List<OptionalPack> = listOf(media) + languages
 
     fun store(context: Context, pack: OptionalPack): ShellToolsStore = ShellToolsStore(

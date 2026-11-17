@@ -45,6 +45,28 @@ class CommitDiffLazyTest {
     }
 
     @Test
+    fun hunkHeaderCollapsesItsChangedRows() {
+        val old = (1..20).joinToString("\n") { "line$it" }
+        val new = (1..20).joinToString("\n") { if (it == 10) "CHANGED" else "line$it" }
+        val rows = unify(splitDiff(old, new))
+        val open = flattenUnifiedDiff(rows, isNew = false, revealed = emptyMap())
+        val hunk = open.filterIsInstance<FullDiffItem.Hunk>().single()
+        assertTrue(hunk.title.startsWith("@@"))
+
+        val closed = flattenUnifiedDiff(
+            rows,
+            isNew = false,
+            revealed = emptyMap(),
+            collapsedHunks = setOf(hunk.id),
+        )
+        assertTrue(closed.any { it is FullDiffItem.Hunk && it.collapsed })
+        assertTrue(
+            closed.filterIsInstance<FullDiffItem.Line>()
+                .none { it.row.added || it.row.removed },
+        )
+    }
+
+    @Test
     fun emptyDiffHasNoItems() {
         assertTrue(flattenUnifiedDiff(emptyList(), isNew = false, revealed = emptyMap()).isEmpty())
     }
