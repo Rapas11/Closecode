@@ -182,7 +182,7 @@ class ToolchainStore(
                 DebugLog.line("TOOLS") { "verified ${component.fileName}" }
             }
             if (toolchain.byId("libraries") != null) {
-                _state.value = ToolchainState.Verifying("libraries.zip")
+                _state.value = ToolchainState.Unpacking("the library cache")
                 if (librariesDir() == null) {
                     _state.value = ToolchainState.Failed(
                         "Could not unpack the library cache. Try again later.",
@@ -315,6 +315,19 @@ class ToolchainStore(
     private fun present(component: ToolComponent): Boolean =
         componentFile(component).let { f -> f.isFile && f.length() == component.sizeBytes }
 
+    /** Bytes already on disk in `.part` halves, so the screen can offer "Continue". */
+    fun partialBytes(): Long =
+        toolchain.files.sumOf { component ->
+            File(dir, component.fileName + PART_SUFFIX)
+                .takeIf { it.isFile }?.length() ?: 0L
+        }
+
+    private fun looksLikeZip(file: File): Boolean = runCatching {
+        file.inputStream().use { input ->
+            input.read() == 'P'.code && input.read() == 'K'.code
+        }
+    }.getOrDefault(false)
+
     private fun downloadedBytes(): Long =
         toolchain.files.sumOf { component ->
             val final = componentFile(component).takeIf { it.isFile }?.length() ?: 0L
@@ -360,6 +373,12 @@ class ToolchainStore(
             part.delete()
             done = 0L
         }
+        // A part file that does not start like the zip it is meant to be came from an error
+        // page, not the download: appending to it would only make a longer bad file.
+        if (done > 0 && !looksLikeZip(part)) {
+            part.delete()
+            done = 0L
+        }
         if (done == component.sizeBytes && done > 0) return
         val connection = (URL(component.url).openConnection() as HttpURLConnection).apply {
             connectTimeout = 30_000
@@ -382,6 +401,7 @@ class ToolchainStore(
             DebugLog.line("TOOLS") {
                 "downloading ${component.fileName} · $code · from $done of ${component.sizeBytes} bytes"
             }
+            val continuing = done > 0L
             RandomAccessFile(part, "rw").use { out ->
                 out.seek(done)
                 val buffer = ByteArray(64 * 1024)
@@ -404,6 +424,7 @@ class ToolchainStore(
                         doneBytes = downloadedBytes(),
                         totalBytes = toolchain.totalBytes,
                         current = component.fileName,
+                        note = if (continuing) "Continuing ${component.fileName}…" else null,
                     )
                 }
             }

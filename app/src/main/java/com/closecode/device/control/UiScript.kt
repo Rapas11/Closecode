@@ -20,6 +20,7 @@ internal object UiScript {
         projectDir: File?,
         arguments: List<String>,
         cwd: String? = null,
+        defaultPackage: String? = null,
     ): JsonObject {
         val path = arguments.firstOrNull { !it.startsWith("--") }
             ?: return CommandEnvelope.failed(
@@ -39,9 +40,8 @@ internal object UiScript {
             "The script must be a JSON array or {\"steps\": [...]}.",
             code = "invalid_script",
         )
-        val defaultPackage = projectDir?.let {
-            DeviceTools.packageName(it, null)
-        }
+        val fallbackPackage = defaultPackage
+            ?: projectDir?.let { DeviceTools.packageName(it, null) }
         if (steps.size() > MAX_STEPS) {
             return CommandEnvelope.failed(
                 "The script has ${steps.size()} steps; the limit is $MAX_STEPS.",
@@ -70,7 +70,7 @@ internal object UiScript {
                 continue
             }
             val action = step.string("action") ?: step.string("do") ?: ""
-            val packageName = step.string("package") ?: defaultPackage
+            val packageName = step.string("package") ?: fallbackPackage
             val stepKey = "$action|${step.string("package")}|${selector(step)}|${step.string("text")}|${step.string("key")}"
             if (stepKey == previousKey) {
                 repeats++
@@ -126,14 +126,46 @@ internal object UiScript {
     ): JsonObject = when (action.lowercase()) {
         "launch", "open" -> DeviceTools.launch(context, projectDir, packageName)
         "stop", "kill" -> DeviceTools.stop(context, projectDir, packageName)
-        "tap", "click" -> DeviceTools.ui(context, listOf("tap") + selector(step))
-        "wait" -> DeviceTools.ui(context, listOf("wait") + selector(step) + timeout(step) +
-            if (step.boolean("gone") == true) listOf("--gone") else emptyList())
-        "assert" -> DeviceTools.ui(context, listOf("assert") + selector(step))
-        "type", "text" -> DeviceTools.ui(context, listOf("type", step.string("text").orEmpty()))
-        "scroll" -> DeviceTools.ui(context, listOf("scroll", step.string("direction") ?: "down") + selector(step))
-        "dump" -> DeviceTools.ui(context, listOf("dump"))
-        "key" -> DeviceTools.input(listOf("key", step.string("key") ?: "back"))
+        "tap", "click" -> DeviceTools.ui(context, listOf("tap") + selector(step), expectedPackage = packageName)
+        "wait" -> DeviceTools.ui(
+            context,
+            listOf("wait") + selector(step) + timeout(step) +
+                if (step.boolean("gone") == true) listOf("--gone") else emptyList(),
+            expectedPackage = packageName,
+        )
+        "assert" -> DeviceTools.ui(context, listOf("assert") + selector(step), expectedPackage = packageName)
+        "type", "text" ->
+            DeviceTools.ui(
+                context,
+                listOf("type", "--text", step.string("text").orEmpty()),
+                expectedPackage = packageName,
+            )
+        "scroll" -> DeviceTools.ui(
+            context,
+            listOf("scroll", step.string("direction") ?: "down") + selector(step),
+            expectedPackage = packageName,
+        )
+        "dump" -> DeviceTools.ui(context, listOf("dump"), expectedPackage = packageName)
+        "back", "home", "recents", "notifications" ->
+            DeviceTools.ui(context, listOf(action))
+        "longpress", "long-press" -> DeviceTools.ui(
+            context,
+            listOf("longpress") + selector(step),
+            expectedPackage = packageName,
+        )
+        "swipe" -> DeviceTools.ui(
+            context,
+            listOf("swipe") +
+                listOf(step.long("x1"), step.long("y1"), step.long("x2"), step.long("y2"))
+                    .mapNotNull { it?.toString() } +
+                (step.long("duration")?.let { listOf(it.toString()) } ?: emptyList()),
+            expectedPackage = packageName,
+        )
+        "key" -> DeviceTools.input(
+            listOf("key", step.string("key") ?: "back"),
+            expectedPackage = packageName,
+            context = context,
+        )
         "sleep", "wait-ms" -> {
             Thread.sleep(step.long("ms")?.coerceIn(0, 60_000) ?: 500)
             CommandEnvelope.of(ok = true)

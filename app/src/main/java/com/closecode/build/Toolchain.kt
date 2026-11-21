@@ -134,6 +134,9 @@ sealed interface ToolchainState {
 
     data class Verifying(val fileName: String) : ToolchainState
 
+    /** [label] is being unpacked; the download has finished but the files are not ready yet. */
+    data class Unpacking(val label: String) : ToolchainState
+
     /** Check files: every checksum is being recomputed. */
     data object Checking : ToolchainState
 

@@ -98,6 +98,17 @@ internal object Downloads {
             // 206 is "here is the rest of it"; 200 means it ignored the ask and is sending all
             // of it, so the half file goes and the count starts over.
             val resumed = code == 206
+            if (resumed) {
+                val start = connection.getHeaderField("Content-Range")
+                    ?.substringAfter("bytes ", "")
+                    ?.substringBefore("-", "")
+                    ?.toLongOrNull()
+                if (start != null && start != already) {
+                    // Not the offset that was asked for: appending here would corrupt the file.
+                    partial.delete()
+                    return "the server resumed at the wrong offset"
+                }
+            }
             val rest = connection.contentLength.toLong()
             val total = if (resumed) {
                 connection.getHeaderField("Content-Range")
@@ -110,6 +121,11 @@ internal object Downloads {
             }
 
             var written = if (resumed) already else 0L
+            // Say where the resumed download starts before the first chunk arrives, so a
+            // continued download shows its real position instead of a moment at zero.
+            if (total > 0) {
+                onProgress(((written * 100) / total).toInt().coerceIn(0, 100))
+            }
             FileOutputStream(partial, resumed).use { out ->
                 connection.inputStream.use { input: InputStream ->
                     val buffer = ByteArray(64 * 1024)

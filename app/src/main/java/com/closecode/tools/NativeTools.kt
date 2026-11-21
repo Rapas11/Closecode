@@ -10,6 +10,7 @@ import java.io.File
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.zip.CRC32
 import java.util.zip.ZipFile
 
 data class NativePackage(
@@ -186,46 +187,82 @@ class NativeToolsStore(
         downloads.mkdirs()
         val zip = File(downloads, packageInfo.fileName)
         val part = File(downloads, packageInfo.fileName + ".part")
-        if (!zip.isFile || zip.length() != packageInfo.sizeBytes) {
-            download(part, packageInfo, label, stage, progress)
-            if (!part.renameTo(zip)) {
-                part.copyTo(zip, overwrite = true)
+
+        fun fetchArchive() {
+            if (!zip.isFile || zip.length() != packageInfo.sizeBytes) {
+                download(part, packageInfo, label, stage, progress)
+                if (!part.renameTo(zip)) {
+                    part.copyTo(zip, overwrite = true)
+                    part.delete()
+                }
+            }
+            if (packageInfo.sha256.isNotBlank() && !matchesSha256(zip, packageInfo.sha256)) {
+                zip.delete()
                 part.delete()
+                throw IOException("The $label download failed its checksum.")
             }
         }
-        if (packageInfo.sha256.isNotBlank() && !matchesSha256(zip, packageInfo.sha256)) {
-            zip.delete()
-            throw IOException("The $label download failed its checksum.")
-        }
-        progress(
-            ShellToolsStore.Progress(
-                "$stage-unpack",
-                packageInfo.sizeBytes,
-                packageInfo.sizeBytes,
-                null,
-                "Unpacking $label ${packageInfo.version}...",
-            ),
-        )
-        val temp = File(root, "${packageInfo.version}.tmp")
-        temp.deleteRecursively()
-        temp.mkdirs()
-        unzip(zip, temp)
-        target.deleteRecursively()
-        target.parentFile?.mkdirs()
-        unpack(temp, target)
-        // A package built for a desktop is not runnable on Android as it arrives: the
-        // symlinks can arrive as text files, and the wrappers ask for bash. Both are
-        // fixed here, for every SDK component, before the install is called done.
-        val repaired = PackageRepair.repair(target)
-        if (repaired.changed) {
-            DebugLog.crumb(
-                "TOOLS",
-                "$label repaired: ${repaired.symlinks} links, ${repaired.shebangs} shebangs",
+
+        fun unpackArchive() {
+            progress(
+                ShellToolsStore.Progress(
+                    "$stage-unpack",
+                    packageInfo.sizeBytes,
+                    packageInfo.sizeBytes,
+                    null,
+                    "Unpacking $label ${packageInfo.version}...",
+                ),
             )
+            val temp = File(root, "${packageInfo.version}.tmp")
+            temp.deleteRecursively()
+            temp.mkdirs()
+            try {
+                try {
+                    unzip(zip, temp)
+                } catch (error: java.util.zip.ZipException) {
+                    throw IOException("The $label archive is damaged.", error)
+                }
+                target.deleteRecursively()
+                target.parentFile?.mkdirs()
+                unpack(temp, target)
+                // A package built for a desktop is not runnable on Android as it arrives: the
+                // symlinks can arrive as text files, and the wrappers ask for bash. Both are
+                // fixed here, for every SDK component, before the install is called done.
+                val repaired = PackageRepair.repair(target)
+                if (repaired.changed) {
+                    DebugLog.crumb(
+                        "TOOLS",
+                        "$label repaired: ${repaired.symlinks} links, ${repaired.shebangs} shebangs",
+                    )
+                }
+                File(target, INSTALLED).writeText("${packageInfo.version}\n${packageInfo.sha256}\n")
+                zip.delete()
+            } finally {
+                temp.deleteRecursively()
+            }
         }
-        temp.deleteRecursively()
-        zip.delete()
-        File(target, INSTALLED).writeText("${packageInfo.version}\n${packageInfo.sha256}\n")
+
+        // An archive that fails to unpack is never reused: both halves are dropped, and the
+        // attempt is repeated once from a clean download. Without this a corrupt file whose
+        // length still matched the manifest made every "Try again" fail on the same bytes.
+        var attempt = 0
+        while (true) {
+            attempt++
+            try {
+                fetchArchive()
+                unpackArchive()
+                break
+            } catch (error: Throwable) {
+                zip.delete()
+                part.delete()
+                if (attempt >= 2) throw error
+                DebugLog.crumb(
+                    "TOOLS",
+                    "$label install attempt $attempt failed: " +
+                        (error.message ?: error.javaClass.simpleName) + " - downloading again",
+                )
+            }
+        }
         progress(
             ShellToolsStore.Progress(
                 "done",
@@ -245,57 +282,90 @@ class NativeToolsStore(
         progress: (ShellToolsStore.Progress) -> Unit,
     ) {
         var done = if (part.isFile) part.length() else 0L
+        // A resume is only safe when the bytes already on disk really are the start of a
+        // zip. An error page left behind by an earlier attempt would otherwise be glued to
+        // the real archive, and the result would unpack as garbage at the right length.
+        if (done > 0L && !looksLikeZip(part)) {
+            part.delete()
+            done = 0L
+        }
         if (done > packageInfo.sizeBytes) {
             part.delete()
             done = 0L
         }
         if (done == packageInfo.sizeBytes && done > 0L) return
-        val connection = (URL(packageInfo.url).openConnection() as HttpURLConnection).apply {
-            instanceFollowRedirects = true
-            connectTimeout = 30_000
-            readTimeout = 120_000
-            if (done > 0L) setRequestProperty("Range", "bytes=$done-")
-            setRequestProperty("User-Agent", "CloseCode/${Build.VERSION.SDK_INT}")
-        }
-        try {
-            val code = connection.responseCode
-            if (done > 0L && code != HttpURLConnection.HTTP_PARTIAL) {
-                part.delete()
-                done = 0L
-                if (code != HttpURLConnection.HTTP_OK) {
+
+        while (true) {
+            val resuming = done > 0L
+            val connection = (URL(packageInfo.url).openConnection() as HttpURLConnection).apply {
+                instanceFollowRedirects = true
+                connectTimeout = 30_000
+                readTimeout = 120_000
+                if (resuming) setRequestProperty("Range", "bytes=$done-")
+                setRequestProperty("User-Agent", "CloseCode/${Build.VERSION.SDK_INT}")
+            }
+            try {
+                val code = connection.responseCode
+                if (resuming && code != HttpURLConnection.HTTP_PARTIAL) {
+                    // The server ignored the resume; start over cleanly on a new request.
+                    part.delete()
+                    done = 0L
+                    if (code != HttpURLConnection.HTTP_OK) {
+                        throw IOException("The $label server answered HTTP $code.")
+                    }
+                    continue
+                }
+                if (code !in 200..299) {
                     throw IOException("The $label server answered HTTP $code.")
                 }
-            } else if (code !in 200..299) {
-                throw IOException("The $label server answered HTTP $code.")
-            }
-            part.parentFile?.mkdirs()
-            java.io.FileOutputStream(part, done > 0L).use { output ->
-                connection.inputStream.use { input ->
-                    val buffer = ByteArray(64 * 1024)
-                    while (true) {
-                        val count = input.read(buffer)
-                        if (count < 0) break
-                        output.write(buffer, 0, count)
-                        done += count
-                        progress(
-                            ShellToolsStore.Progress(
-                                "$stage-download",
-                                done,
-                                packageInfo.sizeBytes,
-                                packageInfo.fileName,
-                                "Downloading $label ${packageInfo.version}...",
-                            ),
-                        )
+                if (resuming) {
+                    val range = connection.getHeaderField("Content-Range").orEmpty()
+                    if (!range.startsWith("bytes $done-")) {
+                        part.delete()
+                        done = 0L
+                        continue
                     }
                 }
+                val type = connection.contentType.orEmpty().lowercase()
+                if (type.contains("text/html")) {
+                    throw IOException("The $label server sent a web page instead of the archive.")
+                }
+                val expected = connection.getHeaderField("Content-Length")?.toLongOrNull() ?: -1L
+                if (!resuming && expected > 0L && expected != packageInfo.sizeBytes) {
+                    throw IOException(
+                        "The $label download is $expected bytes, not ${packageInfo.sizeBytes}.",
+                    )
+                }
+                part.parentFile?.mkdirs()
+                java.io.FileOutputStream(part, resuming).use { output ->
+                    connection.inputStream.use { input ->
+                        val buffer = ByteArray(64 * 1024)
+                        while (true) {
+                            val count = input.read(buffer)
+                            if (count < 0) break
+                            output.write(buffer, 0, count)
+                            done += count
+                            progress(
+                                ShellToolsStore.Progress(
+                                    "$stage-download",
+                                    done,
+                                    packageInfo.sizeBytes,
+                                    packageInfo.fileName,
+                                    "Downloading $label ${packageInfo.version}...",
+                                ),
+                            )
+                        }
+                    }
+                }
+                if (done != packageInfo.sizeBytes) {
+                    throw IOException(
+                        "Short $label download: $done of ${packageInfo.sizeBytes} bytes.",
+                    )
+                }
+                return
+            } finally {
+                connection.disconnect()
             }
-            if (done != packageInfo.sizeBytes) {
-                throw IOException(
-                    "Short $label download: $done of ${packageInfo.sizeBytes} bytes.",
-                )
-            }
-        } finally {
-            connection.disconnect()
         }
     }
 
@@ -312,12 +382,34 @@ class NativeToolsStore(
                     throw IOException("Unsafe path in the native archive: ${entry.name}")
                 }
                 out.parentFile?.mkdirs()
+                // ZipFile does not check the CRC itself, so a corrupt entry would be written
+                // out silently. The check below is what turns bad bytes into a real failure.
+                val crc = CRC32()
                 archive.getInputStream(entry).use { input ->
-                    out.outputStream().use { output -> input.copyTo(output) }
+                    out.outputStream().use { output ->
+                        val buffer = ByteArray(64 * 1024)
+                        while (true) {
+                            val count = input.read(buffer)
+                            if (count < 0) break
+                            crc.update(buffer, 0, count)
+                            output.write(buffer, 0, count)
+                        }
+                    }
+                }
+                if (entry.crc != -1L && crc.value != entry.crc) {
+                    throw java.util.zip.ZipException("Damaged entry in the native archive: $name")
                 }
             }
         }
     }
+
+    private fun looksLikeZip(file: File): Boolean = runCatching {
+        file.inputStream().use { input ->
+            val magic = ByteArray(4)
+            if (input.read(magic) != 4) return@use false
+            isZipPrefix(magic)
+        }
+    }.getOrDefault(false)
 
     private fun File.findNdkRoot(): File {
         listFiles()?.firstOrNull { File(it, "source.properties").isFile }?.let { return it }
@@ -406,3 +498,7 @@ class NativeToolsStore(
         const val INSTALLED = ".installed"
     }
 }
+
+/** True when [prefix] starts with the "PK" signature every zip archive begins with. */
+internal fun isZipPrefix(prefix: ByteArray): Boolean =
+    prefix.size >= 2 && prefix[0] == 0x50.toByte() && prefix[1] == 0x4B.toByte()

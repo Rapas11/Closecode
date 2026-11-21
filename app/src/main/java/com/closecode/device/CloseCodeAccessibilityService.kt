@@ -2,9 +2,12 @@ package com.closecode.device
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
+import android.graphics.Bitmap
 import android.graphics.Path
 import android.graphics.Rect
+import android.os.Build
 import android.os.Bundle
+import android.view.Display
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import java.util.Locale
@@ -59,7 +62,7 @@ class CloseCodeAccessibilityService : AccessibilityService() {
     }
 
     fun text(value: String): Boolean {
-        val node = rootInActiveWindow
+        val node = activeRoot()
             ?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
             ?: return false
         val arguments = Bundle().apply {
@@ -83,9 +86,43 @@ class CloseCodeAccessibilityService : AccessibilityService() {
         return performGlobalAction(action)
     }
 
+    /**
+     * Takes one frame through the accessibility service. Android 11 gives this path the
+     * screenshot capability without the MediaProjection consent dialog, so a session of
+     * repeated screenshots never asks the user again. Secure windows refuse, which is why
+     * the caller keeps the projection fallback.
+     */
+    suspend fun screenshot(): Bitmap? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
+        val answer = CompletableDeferred<Bitmap?>()
+        val callback = @Suppress("NewApi") object : TakeScreenshotCallback {
+            override fun onSuccess(result: ScreenshotResult) {
+                val bitmap = runCatching {
+                    val hardware = result.hardwareBuffer
+                    try {
+                        Bitmap.wrapHardwareBuffer(hardware, result.colorSpace)
+                            ?.copy(Bitmap.Config.ARGB_8888, false)
+                    } finally {
+                        hardware.close()
+                    }
+                }.getOrNull()
+                answer.complete(bitmap)
+            }
+
+            override fun onFailure(errorCode: Int) {
+                answer.complete(null)
+            }
+        }
+        val started = @Suppress("NewApi") runCatching {
+            takeScreenshot(Display.DEFAULT_DISPLAY, mainExecutor, callback)
+        }.isSuccess
+        if (!started) return null
+        return runCatching { withTimeout(5_000) { answer.await() } }.getOrNull()
+    }
+
     fun snapshot(limit: Int = 500): UiSnapshot {
         val max = limit.coerceIn(1, 2_000)
-        val root = rootInActiveWindow
+        val root = activeRoot()
             ?: return UiSnapshot(lastPackage.orEmpty(), lastActivity, 0, 0, emptyList(), false)
         val nodes = ArrayList<UiNode>(max)
         val truncated = collect(root, 0, max, nodes)
@@ -101,7 +138,7 @@ class CloseCodeAccessibilityService : AccessibilityService() {
     }
 
     fun find(selector: UiSelector): AccessibilityNodeInfo? {
-        val root = rootInActiveWindow ?: return null
+        val root = activeRoot() ?: return null
         var seen = 0
         var found: AccessibilityNodeInfo? = null
         fun visit(node: AccessibilityNodeInfo, depth: Int): Boolean {
@@ -141,9 +178,11 @@ class CloseCodeAccessibilityService : AccessibilityService() {
     }
 
     suspend fun scroll(direction: String, selector: UiSelector? = null): Boolean {
-        val node = selector?.let { find(it) } ?: findScrollable(rootInActiveWindow)
+        val node = selector?.let { find(it) } ?: findScrollable(activeRoot())
             ?: return false
-        val forward = direction.lowercase(Locale.US) != "up"
+        val dir = direction.lowercase(Locale.US)
+        val forward = dir == "down" || dir == "forward" || dir == "right"
+        val horizontal = dir == "left" || dir == "right"
         val action = if (forward) {
             AccessibilityNodeInfo.ACTION_SCROLL_FORWARD
         } else {
@@ -153,6 +192,12 @@ class CloseCodeAccessibilityService : AccessibilityService() {
         val bounds = Rect()
         node.getBoundsInScreen(bounds)
         if (bounds.width() <= 0 || bounds.height() <= 0) return false
+        if (horizontal) {
+            val y = bounds.exactCenterY()
+            val startX = bounds.left + bounds.width() * if (forward) 0.8f else 0.2f
+            val endX = bounds.left + bounds.width() * if (forward) 0.2f else 0.8f
+            return swipe(startX, y, endX, y, 350)
+        }
         val x = bounds.exactCenterX()
         val startY = bounds.top + bounds.height() * if (forward) 0.8f else 0.2f
         val endY = bounds.top + bounds.height() * if (forward) 0.2f else 0.8f
@@ -160,7 +205,7 @@ class CloseCodeAccessibilityService : AccessibilityService() {
     }
 
     fun foregroundPackage(): String? =
-        rootInActiveWindow?.packageName?.toString()?.takeIf { it.isNotBlank() }
+        activeRoot()?.packageName?.toString()?.takeIf { it.isNotBlank() }
             ?: lastPackage?.takeIf { it.isNotBlank() }
 
     fun describe(node: AccessibilityNodeInfo): UiNode = toNode(node, 0)
@@ -199,6 +244,19 @@ class CloseCodeAccessibilityService : AccessibilityService() {
             password = password,
             depth = depth,
         )
+    }
+
+    /**
+     * The topmost usable window. A dialog, keyboard or permission sheet can sit above the
+     * app's main window while `rootInActiveWindow` still points at the app, so navigation
+     * used to miss the dialog the agent was trying to tap.
+     */
+    private fun activeRoot(): AccessibilityNodeInfo? {
+        val fromWindows = runCatching {
+            windows.firstOrNull { it.isActive }?.root
+                ?: windows.firstOrNull { it.root != null }?.root
+        }.getOrNull()
+        return fromWindows ?: rootInActiveWindow
     }
 
     private fun findScrollable(node: AccessibilityNodeInfo?): AccessibilityNodeInfo? {

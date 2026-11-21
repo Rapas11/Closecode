@@ -371,7 +371,7 @@ fun GitHubCloneScreen(
                                 loadingMore = loadingMore,
                                 canLoadMore = (repos?.size ?: 0) >= repoPage * 30,
                                 onLoadMore = {
-                                    val activeToken = token ?: return@RepositoryList
+                                    val activeToken = token
                                     if (loadingMore) return@RepositoryList
                                     loadingMore = true
                                     scope.launch {
@@ -824,6 +824,9 @@ internal fun dirSize(dir: java.io.File): Long {
     return dir.listFiles()?.sumOf { dirSize(it) } ?: 0
 }
 
+/** Rows the shelf draws before asking the reader to narrow the search. */
+private const val REPO_PREVIEW_LIMIT = 100
+
 /** The signed-in shelf: every repository the account can reach, most recently pushed first. */
 @Composable
 private fun RepositoryList(
@@ -867,16 +870,26 @@ private fun RepositoryList(
                 onChange = onQuery,
                 hint = "Search your repositories",
             )
-            val shown = if (query.isBlank()) {
+            val matches = if (query.isBlank()) {
                 listed
             } else {
                 listed.filter { it.fullName.contains(query.trim(), ignoreCase = true) }
             }
+            val shown = if (query.isBlank()) matches.take(REPO_PREVIEW_LIMIT) else matches
             shown.forEach { repo ->
                 RepoRow(
                     repo = repo,
                     disabled = disabled || busy,
                     onClone = { onPick(repo) },
+                )
+            }
+            if (query.isBlank() && matches.size > shown.size) {
+                Text(
+                    text = "Showing the first ${shown.size} of ${matches.size}. " +
+                        "Search above to find the rest.",
+                    color = c.mock.muted,
+                    fontSize = 12.sp,
+                    fontFamily = Sans,
                 )
             }
             if (query.isNotBlank() && shown.isEmpty()) {
@@ -887,7 +900,7 @@ private fun RepositoryList(
                     fontFamily = Sans,
                 )
             }
-            if (canLoadMore && query.isBlank()) {
+            if (canLoadMore && query.isBlank() && matches.size <= shown.size) {
                 com.closecode.ui.components.OutlineButton(
                     label = if (loadingMore) "Loading…" else "Show more",
                     enabled = !loadingMore && !disabled,

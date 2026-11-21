@@ -8,6 +8,7 @@ import com.closecode.ui.model.Templates
 import com.closecode.ui.project.ProjectPathException
 import com.closecode.ui.project.ProjectSafety
 import com.closecode.ui.project.Scaffold
+import com.closecode.ui.project.treeOf
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -339,5 +340,22 @@ class ProjectStoreTest {
             assertTrue("absolute path: ${file.path}", !file.path.startsWith("/"))
             assertTrue("traversal in ${file.path}", !file.path.contains(".."))
         }
+    }
+
+    @Test
+    fun treeListsFoldersFirstAndSkipsHiddenEntries() {
+        val root = root()
+        File(root, "z.kt").writeText("")
+        File(root, "a").mkdirs()
+        File(root, "a/inside.kt").writeText("")
+        File(root, "build").mkdirs()
+        File(root, "build/out.txt").writeText("")
+        File(root, ".git").mkdirs()
+        File(root, ".closecode.json").writeText("{}")
+
+        val tree = treeOf(root)
+
+        assertEquals(listOf("a", "a/inside.kt", "z.kt"), tree.map { it.path })
+        assertEquals(1, tree.first { it.path == "a/inside.kt" }.depth)
     }
 }

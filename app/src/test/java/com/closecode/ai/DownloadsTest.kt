@@ -72,6 +72,41 @@ class DownloadsTest {
     }
 
     @Test
+    fun aResumedDownloadReportsItsPositionBeforeTheFirstChunk() {
+        val data = ByteArray(300 * 1024) { (it % 251).toByte() }
+        val hanging = HangingServer(data, hangAfter = 0)
+        server = hanging
+        val into = File(dir, "pack.tar.gz")
+        // A previous attempt already saved a third of the file.
+        File(dir, "pack.tar.gz.part").writeBytes(data.copyOfRange(0, 100 * 1024))
+
+        var first = -1
+        var last = -1
+        Downloads.get(hanging.open(), into) { percent ->
+            if (first < 0) first = percent
+            last = percent
+        }
+
+        assertArrayEquals(data, into.readBytes())
+        assertTrue("the first report was $first%, not the resumed position", first >= 30)
+        assertEquals(100, last)
+    }
+
+    @Test
+    fun aServerThatResumesAtTheWrongOffsetIsNotAppendedTo() {
+        val data = ByteArray(200 * 1024) { (it % 251).toByte() }
+        val hanging = HangingServer(data, hangAfter = data.size, wrongOffset = true)
+        server = hanging
+        val into = File(dir, "pack.tar.gz")
+        File(dir, "pack.tar.gz.part").writeBytes(data.copyOfRange(0, 50 * 1024))
+
+        Downloads.get(hanging.open(), into) { }
+
+        assertArrayEquals(data, into.readBytes())
+        assertTrue("the wrong answer was not retried from zero", hanging.requests >= 2)
+    }
+
+    @Test
     fun theHashIsTakenOverEveryByteOfTheFile() {
         val file = File(dir, "pinned.txt").apply { writeText("abc") }
 
@@ -92,6 +127,7 @@ class DownloadsTest {
         private val data: ByteArray,
         private val hangAfter: Int,
         private val status: Int = 200,
+        private val wrongOffset: Boolean = false,
     ) {
 
         private val lock = Any()
@@ -166,6 +202,17 @@ class DownloadsTest {
                     ?.substringBefore("-")
                     ?.toIntOrNull()
                     ?: 0
+
+                if (wrongOffset && from in 1 until data.size) {
+                    // Claims to resume, but names an offset the client did not ask for.
+                    val head = "HTTP/1.1 206 Partial Content\r\n" +
+                        "Content-Range: bytes 0-${data.size - 1}/${data.size}\r\n" +
+                        "Content-Length: ${data.size}\r\n" +
+                        "Connection: close\r\n\r\n"
+                    out.write(head.toByteArray(Charsets.ISO_8859_1))
+                    out.flush()
+                    return
+                }
 
                 if (from in 1 until data.size) {
                     // The part that was asked for, exactly.

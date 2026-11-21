@@ -58,6 +58,20 @@ class McpServerTest {
         assertTrue(names.contains("build"))
         assertTrue(names.contains("run"))
         assertTrue(names.contains("ui_dump"))
+        for (name in listOf(
+            "ui_tap",
+            "ui_back",
+            "ui_swipe",
+            "ui_type",
+            "ui_scroll",
+            "ui_wait",
+            "screenshot",
+            "apps_list",
+            "apps_info",
+            "apps_launch",
+        )) {
+            assertTrue("tools/list should include [$name]", names.contains(name))
+        }
     }
 
     @Test

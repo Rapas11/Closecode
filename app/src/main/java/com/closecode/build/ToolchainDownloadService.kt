@@ -117,6 +117,7 @@ class ToolchainDownloadService : Service() {
                 "Downloading build tools… $percent%"
             }
             is ToolchainState.Verifying -> "Checking files…"
+            is ToolchainState.Unpacking -> "Unpacking ${state.label}…"
             ToolchainState.Checking -> "Checking files…"
             ToolchainState.WaitingForWifi -> "Waiting for Wi-Fi — open CloseCode to allow mobile data"
             ToolchainState.Ready -> "Build tools are ready"

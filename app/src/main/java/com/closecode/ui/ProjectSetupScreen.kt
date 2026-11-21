@@ -145,6 +145,7 @@ fun ProjectSetupScreen(
         when (buildState) {
             is ToolchainState.Downloading,
             is ToolchainState.WaitingForWifi,
+            is ToolchainState.Unpacking,
             is ToolchainState.Failed,
             -> Unit
             else -> {
@@ -277,6 +278,14 @@ fun ProjectSetupScreen(
                                 PrimaryButton(
                                     label = "Use mobile data",
                                     onClick = { toolchainStore.setMobileAllowed(true) },
+                                )
+                            }
+                            is ToolchainState.Unpacking -> {
+                                Text(
+                                    text = "Unpacking ${state.label}…",
+                                    color = c.mock.text,
+                                    fontSize = 12.sp,
+                                    fontFamily = Sans,
                                 )
                             }
                             is ToolchainState.Failed -> {

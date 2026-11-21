@@ -3,32 +3,21 @@ package com.closecode.device
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
-import android.graphics.Bitmap
-import android.graphics.PixelFormat
-import android.hardware.display.DisplayManager
-import android.hardware.display.VirtualDisplay
-import android.media.Image
-import android.media.ImageReader
-import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
 import android.os.Bundle
-import android.os.Handler
-import android.os.Looper
 import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
 import java.io.File
 
 /**
- * The consent screen for one screenshot. It has no visible UI of its own; Android's
- * MediaProjection dialog is the UI, and the captured frame is written to the path the
- * bridge chose before this activity was opened.
+ * The one-time consent screen for screenshot fallback. It has no visible UI of its own;
+ * Android's MediaProjection dialog is the UI. On approval it hands the projection to
+ * [ScreenshotService], which keeps it for the rest of the session, so later screenshots
+ * reuse the permission instead of asking again.
  */
 class ScreenshotActivity : ComponentActivity() {
 
     private var completed = false
-    private var projection: MediaProjection? = null
-    private var reader: ImageReader? = null
-    private var virtual: VirtualDisplay? = null
     private var output: File? = null
     private var requestId = ""
 
@@ -37,7 +26,7 @@ class ScreenshotActivity : ComponentActivity() {
         if (result.resultCode != Activity.RESULT_OK || data == null) {
             finishWithError("Screen capture was cancelled.")
         } else {
-            capture(result.resultCode, data)
+            startService(result.resultCode, data)
         }
     }
 
@@ -64,126 +53,37 @@ class ScreenshotActivity : ComponentActivity() {
             }
     }
 
-    private fun capture(resultCode: Int, data: Intent) {
-        val manager = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as? MediaProjectionManager
-        val mediaProjection = runCatching {
-            manager?.getMediaProjection(resultCode, data)
-        }.getOrNull()
-        if (mediaProjection == null) {
-            finishWithError("Android refused screen capture.")
+    private fun startService(resultCode: Int, data: Intent) {
+        val target = output
+        if (target == null) {
+            finishWithError("No screenshot path.")
             return
         }
-        val metrics = resources.displayMetrics
-        if (metrics.widthPixels <= 0 || metrics.heightPixels <= 0) {
-            mediaProjection.stop()
-            finishWithError("The screen size is not available.")
-            return
+        val service = Intent(this, ScreenshotService::class.java)
+            .setAction(ScreenshotService.ACTION_START)
+            .putExtra(ScreenshotService.EXTRA_RESULT_CODE, resultCode)
+            .putExtra(ScreenshotService.EXTRA_RESULT_DATA, data)
+            .putExtra(ScreenshotService.EXTRA_OUTPUT, target.absolutePath)
+            .putExtra(ScreenshotService.EXTRA_REQUEST_ID, requestId)
+        val started = runCatching { startForegroundService(service) }.isSuccess
+        if (started) {
+            completed = true
+            finish()
+        } else {
+            finishWithError("Could not start the screenshot service.")
         }
-        val imageReader = runCatching {
-            ImageReader.newInstance(
-                metrics.widthPixels,
-                metrics.heightPixels,
-                PixelFormat.RGBA_8888,
-                2,
-            )
-        }.getOrNull()
-        if (imageReader == null) {
-            mediaProjection.stop()
-            finishWithError("Could not create the screen-capture reader.")
-            return
-        }
-        val display = runCatching {
-            mediaProjection.createVirtualDisplay(
-                "closecode-screenshot",
-                metrics.widthPixels,
-                metrics.heightPixels,
-                metrics.densityDpi,
-                DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
-                imageReader.surface,
-                null,
-                null,
-            )
-        }.getOrNull()
-        if (display == null) {
-            runCatching { imageReader.close() }
-            runCatching { mediaProjection.stop() }
-            finishWithError("Could not start the screen-capture display.")
-            return
-        }
-        projection = mediaProjection
-        reader = imageReader
-        virtual = display
-        var saved = false
-        imageReader.setOnImageAvailableListener({ source ->
-            if (saved) return@setOnImageAvailableListener
-            val image = runCatching { source.acquireLatestImage() }.getOrNull() ?: return@setOnImageAvailableListener
-            saved = true
-            try {
-                save(image)
-                finishWithSuccess()
-            } catch (error: Throwable) {
-                finishWithError("Could not save the screenshot: ${error.message ?: error.javaClass.simpleName}")
-            } finally {
-                image.close()
-            }
-        }, Handler(Looper.getMainLooper()))
-    }
-
-    private fun save(image: Image) {
-        val target = output ?: error("No screenshot path.")
-        val plane = image.planes.firstOrNull() ?: error("The captured frame has no pixels.")
-        val width = image.width
-        val height = image.height
-        val pixelStride = plane.pixelStride
-        if (pixelStride <= 0) error("The captured frame has an invalid pixel stride.")
-        val rowPadding = plane.rowStride - pixelStride * width
-        val paddedWidth = width + rowPadding / pixelStride
-        val padded = Bitmap.createBitmap(paddedWidth, height, Bitmap.Config.ARGB_8888)
-        padded.copyPixelsFromBuffer(plane.buffer)
-        val bitmap = if (paddedWidth == width) padded else Bitmap.createBitmap(padded, 0, 0, width, height)
-        try {
-            target.parentFile?.mkdirs()
-            target.outputStream().buffered().use { stream ->
-                check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, stream)) {
-                    "PNG encoding failed."
-                }
-            }
-        } finally {
-            if (bitmap !== padded) bitmap.recycle()
-            padded.recycle()
-        }
-    }
-
-    private fun finishWithSuccess() {
-        if (completed) return
-        completed = true
-        val path = output?.absolutePath.orEmpty()
-        release()
-        ScreenshotController.complete(requestId, ScreenshotController.Result(true, path))
-        finish()
     }
 
     private fun finishWithError(message: String) {
         if (completed) return
         completed = true
-        release()
         ScreenshotController.complete(requestId, ScreenshotController.Result(false, message))
         finish()
-    }
-
-    private fun release() {
-        runCatching { virtual?.release() }
-        virtual = null
-        runCatching { reader?.close() }
-        reader = null
-        runCatching { projection?.stop() }
-        projection = null
     }
 
     override fun onDestroy() {
         if (!completed && !isChangingConfigurations) {
             completed = true
-            release()
             ScreenshotController.complete(
                 requestId,
                 ScreenshotController.Result(false, "The screenshot activity closed before capture."),

@@ -51,13 +51,15 @@ object OpenCodeBinary {
     /**
      * The program on the phone, downloading it first if this is the first start.
      *
-     * [onProgress] is the percent, so the download shows in the same Build Info box as
-     * everything else. Nothing is written until the whole archive has arrived, so an interrupted
-     * download leaves no half a program behind.
+     * [onStage] names what is happening while no percent is meaningful (checking, unpacking), and
+     * is null while the bytes are arriving. [onProgress] is the percent, so the download shows in
+     * the same Build Info box as everything else. Nothing is written until the whole archive has
+     * arrived, so an interrupted download leaves no half a program behind.
      */
     fun ensure(
         context: Context,
         abis: List<String>,
+        onStage: (String?) -> Unit = {},
         onProgress: (Int) -> Unit,
     ): Install {
         val asset = assetForAbis(abis)
@@ -85,6 +87,7 @@ object OpenCodeBinary {
         ) {
             archive.delete()
         }
+        onStage(null)
         if (!archive.isFile || archive.length() == 0L) {
             Downloads.get(url, archive, what = "OpenCode V2 download", onProgress = onProgress)
         } else {
@@ -97,6 +100,7 @@ object OpenCodeBinary {
 
         val staged = File(installDir(context), "opencode.new")
         staged.delete()
+        onStage("Unpacking OpenCode…")
         try {
             val entry = TarReader.extractFile(
                 archive.inputStream(),
@@ -117,6 +121,8 @@ object OpenCodeBinary {
             staged.delete()
             archive.delete()
             throw error
+        } finally {
+            onStage(null)
         }
     }
 }

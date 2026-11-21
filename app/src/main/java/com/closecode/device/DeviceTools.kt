@@ -29,9 +29,16 @@ object DeviceTools {
 
     private const val DEFAULT_APK = "build/outputs/apk/debug/app-debug.apk"
     private const val FOREGROUND_TIMEOUT_MS = 2_000L
-    private const val FOREGROUND_POLL_MS = 100L
+    private const val FOREGROUND_POLL_MS = 200L
     private const val INPUT_FOREGROUND_TIMEOUT_MS = 500L
     private const val TAP_RETRY_DELAY_MS = 150L
+    private val systemForegroundPackages = setOf(
+        "com.android.systemui",
+        "com.google.android.permissioncontroller",
+        "com.android.permissioncontroller",
+        "com.android.packageinstaller",
+        "com.google.android.packageinstaller",
+    )
 
     /**
      * Installs an APK.
@@ -250,9 +257,14 @@ object DeviceTools {
         } else {
             service.foregroundPackage()
         }
-        if (expected != null && foreground != expected && action == "tap" && context != null) {
-            val launch = launch(context, null, expected)
-            if (launch.get("ok")?.asBoolean == true) {
+        // Any UI action can open the project app when it is not already in front. Waiting,
+        // dumping and scrolling used to fail with wrong_package unless the caller launched it
+        // first, which made a navigation script stop halfway.
+        if (expected != null && foreground != expected && context != null &&
+            action != "launch" && action != "open"
+        ) {
+            val launched = launch(context, null, expected)
+            if (launched.get("ok")?.asBoolean == true) {
                 foreground = awaitForeground(
                     timeoutMs = FOREGROUND_TIMEOUT_MS,
                     expected = expected,
@@ -261,7 +273,9 @@ object DeviceTools {
                 )
             }
         }
-        if (expected != null && foreground != expected) {
+        if (expected != null && foreground != expected &&
+            action != "launch" && action != "open"
+        ) {
             return error(
                 "$expected is not in the foreground (currently ${foreground?.ifBlank { "unknown" } ?: "unknown"}).",
             ).apply {
@@ -275,6 +289,33 @@ object DeviceTools {
         AutomationStatus.begin("ui $action")
         return try {
             when (action) {
+            "launch", "open" -> {
+                val pkg = rest.firstOrNull()?.takeIf { !it.startsWith("-") }
+                    ?: expected
+                    ?: return error("Use: ui launch PACKAGE")
+                val target = context ?: return error("Launching needs an app context.")
+                launch(target, null, pkg)
+            }
+            "back", "home", "recents", "recent", "notifications", "notification" -> {
+                val key = when (action) {
+                    "recents", "recent" -> "recents"
+                    "notifications", "notification" -> "notifications"
+                    else -> action
+                }
+                if (service.key(key)) {
+                    ok().apply {
+                        addProperty("action", key)
+                        addProperty("foreground", service.foregroundPackage().orEmpty())
+                    }
+                } else {
+                    error("Android refused the $key key.")
+                }
+            }
+            "key" -> {
+                val key = rest.firstOrNull()?.lowercase(Locale.US) ?: "back"
+                if (service.key(key)) ok().apply { addProperty("action", "key"); addProperty("key", key) }
+                else error("Android refused the $key key.")
+            }
             "dump", "tree" -> {
                 val limit = optionInt(rest, "--limit") ?: 500
                 val snapshot = service.snapshot(limit)
@@ -284,8 +325,36 @@ object DeviceTools {
                 }
             }
             "tap" -> {
+                val rawX = optionFloat(rest, "--x")
+                val rawY = optionFloat(rest, "--y")
+                if (rawX != null && rawY != null) {
+                    val result = runBlocking {
+                        tapWithRetry(
+                            find = {
+                                val current = service.foregroundPackage()
+                                if (expected == null || current == expected) Unit else null
+                            },
+                            tap = { service.tap(rawX, rawY) },
+                            retryDelayMs = TAP_RETRY_DELAY_MS,
+                        )
+                    }
+                    return if (result.tapped) {
+                        ok().apply {
+                            addProperty("action", "tap")
+                            addProperty("x", rawX)
+                            addProperty("y", rawY)
+                            addProperty("attempts", result.attempts)
+                            addProperty("foreground", service.foregroundPackage().orEmpty())
+                        }
+                    } else {
+                        error("Tap was refused.").apply {
+                            addProperty("action", "tap")
+                            addProperty("attempts", result.attempts)
+                        }
+                    }
+                }
                 val selector = UiSelector.parse(rest)
-                    ?: return error("Use: ui tap --text TEXT|--id ID|--desc DESC [--index N]")
+                    ?: return error("Use: ui tap --text TEXT|--id ID|--desc DESC [--index N] or --x X --y Y")
                 val result = runBlocking {
                     tapWithRetry(
                         find = {
@@ -379,27 +448,31 @@ object DeviceTools {
                 }
             }
             "type", "text" -> {
-                val text = rest.joinToString(" ")
-                if (text.isEmpty()) return error("Use: ui type --text TEXT or ui type TEXT")
-                val value = if (text.startsWith("--text=")) text.removePrefix("--text=") else text
+                val flagIndex = rest.indexOfFirst { it.equals("--text", ignoreCase = true) }
+                val value = when {
+                    flagIndex >= 0 -> rest.getOrNull(flagIndex + 1).orEmpty()
+                    rest.size == 1 && rest[0].startsWith("--text=") -> rest[0].removePrefix("--text=")
+                    else -> rest.filterNot { it.equals("--clear", ignoreCase = true) }.joinToString(" ")
+                }
+                if (rest.any { it.equals("--clear", ignoreCase = true) }) service.text("")
+                if (value.isEmpty()) return error("Use: ui type --text TEXT or ui type TEXT")
                 if (service.text(value)) {
                     ok().apply {
                         addProperty("action", "type")
                         addProperty("characters", value.length)
+                        addProperty("foreground", service.foregroundPackage().orEmpty())
                     }
                 } else {
                     error("No focused text field accepted the text.")
                 }
             }
             "scroll" -> {
-                val direction = rest.firstOrNull()?.lowercase(Locale.US)
-                    ?.takeIf { it == "up" || it == "down" || it == "forward" || it == "back" }
-                    ?: "down"
-                val selectorArgs = if (direction == rest.firstOrNull()?.lowercase(Locale.US)) {
-                    rest.drop(1)
-                } else {
-                    rest
-                }
+                val first = rest.firstOrNull()?.lowercase(Locale.US)
+                val direction = first?.takeIf {
+                    it == "up" || it == "down" || it == "left" || it == "right" ||
+                        it == "forward" || it == "back"
+                } ?: "down"
+                val selectorArgs = if (direction == first) rest.drop(1) else rest
                 val selector = selectorArgs.takeIf { it.isNotEmpty() }?.let { UiSelector.parse(it) }
                 val done = runBlocking { service.scroll(direction, selector) }
                 if (done) {
@@ -411,7 +484,41 @@ object DeviceTools {
                     error("There is nothing to scroll.")
                 }
             }
-            else -> error("Use: ui dump|tap|wait|assert|scroll ...")
+            "swipe" -> {
+                val numbers = rest.mapNotNull { it.toFloatOrNull() }
+                if (numbers.size < 4) {
+                    return error("Use: ui swipe X1 Y1 X2 Y2 [MILLISECONDS]")
+                }
+                val duration = numbers.getOrNull(4)?.toLong()?.coerceIn(50, 10_000) ?: 300
+                val done = runBlocking {
+                    service.swipe(numbers[0], numbers[1], numbers[2], numbers[3], duration)
+                }
+                if (done) {
+                    ok().apply {
+                        addProperty("action", "swipe")
+                        addProperty("duration", duration)
+                    }
+                } else {
+                    error("Swipe was refused.")
+                }
+            }
+            "longpress", "long-press" -> {
+                val x = optionFloat(rest, "--x")
+                val y = optionFloat(rest, "--y")
+                val done = if (x != null && y != null) {
+                    runBlocking { service.longPress(x, y) }
+                } else {
+                    val selector = UiSelector.parse(rest)
+                        ?: return error("Use: ui longpress --text TEXT|--id ID|--desc DESC or --x X --y Y")
+                    val node = service.find(selector)
+                        ?: return error("No visible node matched.")
+                    val described = service.describe(node)
+                    runBlocking { service.longPress(described.centerX.toFloat(), described.centerY.toFloat()) }
+                }
+                if (done) ok().apply { addProperty("action", "longpress") }
+                else error("Long press was refused.")
+            }
+            else -> error("Use: ui dump|tap|back|swipe|longpress|type|scroll|wait|assert|launch ...")
             }
         } finally {
             AutomationStatus.end()
@@ -446,6 +553,15 @@ object DeviceTools {
     private fun optionInt(arguments: List<String>, name: String): Int? {
         val index = arguments.indexOf(name)
         return if (index >= 0) arguments.getOrNull(index + 1)?.toIntOrNull() else null
+    }
+
+    private fun optionFloat(arguments: List<String>, name: String): Float? {
+        val index = arguments.indexOf(name)
+        return if (index >= 0) {
+            arguments.getOrNull(index + 1)?.toFloatOrNull()?.takeIf { it.isFinite() }
+        } else {
+            null
+        }
     }
 
     fun logcat(project: File?, packageArgument: String?, limit: Int): JsonObject {
@@ -487,7 +603,40 @@ object DeviceTools {
         }.getOrElse { error("Export failed: ${it.message ?: it.javaClass.simpleName}") }
     }
 
-    fun screenshot(context: Context, project: File, argument: String?): JsonObject {
+    fun screenshot(
+        context: Context,
+        project: File,
+        argument: String?,
+        expectedPackage: String? = null,
+    ): JsonObject {
+        val expected = expectedPackage?.takeIf { it.isNotBlank() }
+        if (expected != null) {
+            val service = CloseCodeAccessibilityService.current()
+                ?: return error("Accessibility is needed to verify the selected app before a screenshot.")
+                    .apply { addProperty("needsAccessibility", true) }
+            var foreground = service.foregroundPackage()
+            if (foreground != expected && foreground !in systemForegroundPackages) {
+                val launched = launch(context, null, expected)
+                if (launched.get("ok")?.asBoolean == true) {
+                    foreground = awaitForeground(
+                        timeoutMs = 15_000,
+                        expected = expected,
+                        pollMs = 250,
+                        foreground = { service.foregroundPackage() },
+                    )
+                }
+            }
+            if (foreground != expected && foreground !in systemForegroundPackages) {
+                return error(
+                    "$expected is not in the foreground (currently ${foreground?.ifBlank { "unknown" } ?: "unknown"}).",
+                ).apply {
+                    addProperty("code", "wrong_package")
+                    addProperty("expected", expected)
+                    addProperty("foreground", foreground.orEmpty())
+                    addProperty("remedy", "CloseCode opened the selected app but it did not come to the front. Try again.")
+                }
+            }
+        }
         // Captures are private and short-lived. The project argument is kept for the bridge's
         // signature, but the image never goes into the project or its Git history.
         val output = ScreenshotStore.newFile(context)
@@ -504,12 +653,41 @@ object DeviceTools {
         }
     }
 
-    fun input(arguments: List<String>): JsonObject {
+    fun input(
+        arguments: List<String>,
+        expectedPackage: String? = null,
+        context: Context? = null,
+    ): JsonObject {
         val action = arguments.firstOrNull()?.lowercase(Locale.US)
             ?: return error("Use: input tap|swipe|text|key ...")
         val service = CloseCodeAccessibilityService.current()
             ?: return error("Enable CloseCode in Settings > Accessibility, then try again.")
                 .apply { addProperty("needsAccessibility", true) }
+        val expected = expectedPackage?.takeIf { it.isNotBlank() }
+        if (expected != null && action in setOf("tap", "swipe", "longpress", "long-press", "text")) {
+            var foreground = service.foregroundPackage()
+            if (foreground != expected && foreground !in systemForegroundPackages && context != null) {
+                val launched = launch(context, null, expected)
+                if (launched.get("ok")?.asBoolean == true) {
+                    foreground = awaitForeground(
+                        timeoutMs = 15_000,
+                        expected = expected,
+                        pollMs = 250,
+                        foreground = { service.foregroundPackage() },
+                    )
+                }
+            }
+            if (foreground != expected && foreground !in systemForegroundPackages) {
+                return error(
+                    "$expected is not in the foreground (currently ${foreground?.ifBlank { "unknown" } ?: "unknown"}).",
+                ).apply {
+                    addProperty("code", "wrong_package")
+                    addProperty("expected", expected)
+                    addProperty("foreground", foreground.orEmpty())
+                    addProperty("remedy", "CloseCode opened the selected app but it did not come to the front. Try again.")
+                }
+            }
+        }
         AutomationStatus.begin("input $action")
         return try {
             when (action) {
@@ -527,7 +705,8 @@ object DeviceTools {
                 val result = runBlocking {
                     tapWithRetry(
                         find = {
-                            if (service.foregroundPackage().isNullOrBlank()) null else Unit
+                            val current = service.foregroundPackage()
+                            if (expected == null || current == expected || current in systemForegroundPackages) Unit else null
                         },
                         tap = { service.tap(x, y) },
                         retryDelayMs = TAP_RETRY_DELAY_MS,
@@ -578,8 +757,8 @@ object DeviceTools {
                 else error("No focused text field accepted the text.")
             }
             "key" -> {
-                val key = arguments.getOrNull(1)?.lowercase(Locale.US)
-                    ?: return error("Use: input key back|home|recents|notifications")
+                val key = arguments.getOrNull(1)?.lowercase(Locale.US)?.takeIf { it.isNotBlank() }
+                    ?: "back"
                 if (service.key(key)) ok().apply { addProperty("action", action); addProperty("key", key) }
                 else error("Android refused the $key key.")
             }

@@ -417,6 +417,7 @@ class OpenCodeRuntimeTest {
             assertTrue(packages.any { it.file.startsWith("musl-") })
             assertTrue(packages.any { it.file.startsWith("libstdc++") })
             assertTrue(packages.any { it.file.startsWith("libgcc-") })
+            assertTrue(packages.any { it.file.startsWith("zlib-") })
             for (pkg in packages) {
                 assertTrue(pkg.file.endsWith(".apk"))
                 assertEquals(

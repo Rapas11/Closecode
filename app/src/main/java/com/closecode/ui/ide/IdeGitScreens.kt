@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -81,11 +82,13 @@ import com.closecode.ui.components.LoadingList
 import com.closecode.ui.components.ScreenHeader
 import com.closecode.ui.components.SecLabel
 import com.closecode.ui.components.WideButton
+import com.closecode.ui.git.GIT_PREVIEW_MAX_BYTES
 import com.closecode.ui.git.GitChangeKind
 import com.closecode.ui.git.GitCommit
 import com.closecode.ui.git.GitScope
 import com.closecode.ui.git.GitService
 import com.closecode.ui.git.GitSnapshot
+import com.closecode.ui.git.PreviewTooLargeException
 import com.closecode.ui.git.splitDiff
 import com.closecode.ui.github.GitHubClient
 import com.closecode.ui.github.GitHubException
@@ -99,8 +102,15 @@ import com.closecode.ui.theme.Mono
 import com.closecode.ui.theme.Sans
 import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+
+/** Rows the rail panel draws before linking to the full, lazy Source control page. */
+private const val PANEL_CHANGE_PREVIEW = 30
+
+/** Changed files one commit detail lists before summarising the rest. */
+private const val COMMIT_FILE_PREVIEW = 200
 
 /**
  * Screen 14/15: the GitHub rail panel. Connected, it shows the link, Pull/Push, the files
@@ -149,6 +159,7 @@ fun IdeGitPanel(
     projectName: String,
     projectRoot: java.io.File?,
     revision: Int = 0,
+    active: Boolean = true,
     onCloneRequest: () -> Unit = {},
     tokenEpoch: Int = 0,
     onGitHubChanged: () -> Unit = {},
@@ -230,7 +241,14 @@ fun IdeGitPanel(
         loading = false
     }
 
-    LaunchedEffect(projectRoot, revision) { reload() }
+    // The panel stays composed while another tab is open. Reading the whole repository on
+    // every save made a large project's hidden panel do continuous work; only the visible
+    // tab reloads, and a burst of saves collapses into one read.
+    LaunchedEffect(projectRoot, revision, active) {
+        if (!active) return@LaunchedEffect
+        if (snapshot != null) delay(300)
+        reload()
+    }
 
     LaunchedEffect(token) {
         val current = token
@@ -534,7 +552,9 @@ fun IdeGitPanel(
                         .clip(RoundedCornerShape(12.dp))
                         .background(cc.field)
                         .clickable(enabled = online && remoteUrl != null && !busy && snapshot?.hasCommits == true, onClick = {
-                            remoteAction("Pull") { token -> GitHubRemote(projectRoot!!).pull(token) }
+                            projectRoot?.let { root ->
+                                remoteAction("Pull") { token -> GitHubRemote(root).pull(token) }
+                            }
                         })
                         .padding(horizontal = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -563,7 +583,9 @@ fun IdeGitPanel(
                         .clip(RoundedCornerShape(12.dp))
                         .background(cc.field)
                         .clickable(enabled = online && remoteUrl != null && !busy && snapshot?.hasCommits == true, onClick = {
-                            remoteAction("Push") { token -> GitHubRemote(projectRoot!!).push(token) }
+                            projectRoot?.let { root ->
+                                remoteAction("Push") { token -> GitHubRemote(root).push(token) }
+                            }
                         })
                         .padding(horizontal = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -602,7 +624,7 @@ fun IdeGitPanel(
             when {
                 loading -> GitEmptyNote("Reading changes…")
                 loadError != null -> com.closecode.ui.components.ErrorCard(
-                    message = loadError!!,
+                    message = loadError.orEmpty(),
                     onRetry = { scope.launch { loading = true; reload() } },
                 )
                 snapshot == null -> {
@@ -621,39 +643,62 @@ fun IdeGitPanel(
                     fontFamily = Sans,
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
                 )
-                else -> changes.forEach { change ->
-                    Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 14.dp, vertical = 0.dp)
-                            .padding(bottom = 6.dp)
-                            .clip(RoundedCornerShape(13.dp))
-                            .background(cc.field)
-                            .clickable { onDiff(change.path) }
-                            .padding(horizontal = 11.dp, vertical = 9.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        GitCheckBox(
-                            checked = change.path in selected,
-                            enabled = !busy,
-                            onToggle = {
-                                val tick = change.path !in selected
-                                selected = if (tick) selected + change.path else selected - change.path
-                                toggleStage(change, tick)
-                            },
-                        )
-                        Text(
-                            text = change.path.substringAfterLast('/'),
-                            color = cc.text,
-                            fontSize = 13.sp,
-                            fontFamily = Sans,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
-                        )
-                        GitStatusLetter(change.kind)
+                else -> {
+                    // A project with hundreds of changed files must not compose every row in
+                    // this panel. The full page is lazy; here the newest rows are a preview.
+                    changes.take(PANEL_CHANGE_PREVIEW).forEach { change ->
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 0.dp)
+                                .padding(bottom = 6.dp)
+                                .clip(RoundedCornerShape(13.dp))
+                                .background(cc.field)
+                                .clickable { onDiff(change.path) }
+                                .padding(horizontal = 11.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            GitCheckBox(
+                                checked = change.path in selected,
+                                enabled = !busy,
+                                onToggle = {
+                                    val tick = change.path !in selected
+                                    selected = if (tick) selected + change.path else selected - change.path
+                                    toggleStage(change, tick)
+                                },
+                            )
+                            Text(
+                                text = change.path.substringAfterLast('/'),
+                                color = cc.text,
+                                fontSize = 13.sp,
+                                fontFamily = Sans,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            GitStatusLetter(change.kind)
+                        }
+                    }
+                    if (changes.size > PANEL_CHANGE_PREVIEW) {
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .clickable(onClick = onOpenSourceControl)
+                                .padding(start = 16.dp, end = 16.dp, top = 2.dp, bottom = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "View all ${changes.size} changes",
+                                color = cc.accent,
+                                fontSize = 13.sp,
+                                fontFamily = Sans,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.weight(1f),
+                            )
+                            com.closecode.ui.CcIcon("chevron-right", cc.faint, 16.dp)
+                        }
                     }
                 }
             }
@@ -926,6 +971,7 @@ internal fun GitSourceControlPage(
         }
         val paths = changes.map { it.path }
         val text = message
+        val pushToken = token
         busy = true
         error = null
         note = null
@@ -936,7 +982,9 @@ internal fun GitSourceControlPage(
                     git.stage(paths).getOrThrow()
                     git.commit(text).getOrThrow()
                     if (andPush) {
-                        GitHubRemote(root).push(token!!).getOrThrow()
+                        val tokenForPush = pushToken
+                            ?: throw IllegalStateException("GitHub is not connected.")
+                        GitHubRemote(root).push(tokenForPush).getOrThrow()
                     }
                 }
             }
@@ -956,7 +1004,7 @@ internal fun GitSourceControlPage(
     fun remoteAction(label: String, block: (String) -> Result<String>) {
         val root = projectRoot ?: return
         val current = token
-        if (root == null || current == null || busy) return
+        if (current == null || busy) return
         busy = true
         error = null
         note = null
@@ -970,15 +1018,16 @@ internal fun GitSourceControlPage(
     }
 
     fun toggleStage(change: com.closecode.ui.git.GitChange, tick: Boolean) {
+        val root = projectRoot ?: return
         runAction(if (tick) "Stage" else "Unstage") {
-            val git = GitService(projectRoot!!)
+            val git = GitService(root)
             if (tick) git.stage(listOf(change.path)) else git.unstage(listOf(change.path))
         }
     }
 
     fun discard(paths: List<String>) {
         val root = projectRoot ?: return
-        if (root == null || paths.isEmpty() || busy) return
+        if (paths.isEmpty() || busy) return
         busy = true
         error = null
         note = null
@@ -1020,31 +1069,40 @@ internal fun GitSourceControlPage(
             },
         )
         if (!online) GitOfflineBanner()
-        Column(
+        LazyColumn(
             Modifier
                 .weight(1f)
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState()),
+                .fillMaxWidth(),
+            contentPadding = PaddingValues(bottom = 20.dp),
         ) {
             when {
-                loading -> LoadingList(3)
-                loadError != null -> com.closecode.ui.components.ErrorCard(
-                    message = loadError!!,
-                    onRetry = { scope.launch { loading = true; reload() } },
-                )
-                changes.isEmpty() -> EmptyState(
-                    icon = "check",
-                    title = "No changes",
-                    subtitle = "Your files match the last commit.",
-                )
-                else -> {
-                    SecLabel(
-                        text = "Changes · ${changes.size}",
-                        start = 18.dp,
-                        top = 16.dp,
-                        bottom = 6.dp,
+                loading -> item(key = "loading") { LoadingList(3) }
+                loadError != null -> item(key = "error") {
+                    com.closecode.ui.components.ErrorCard(
+                        message = loadError.orEmpty(),
+                        onRetry = { scope.launch { loading = true; reload() } },
                     )
-                    changes.forEach { change ->
+                }
+                changes.isEmpty() -> item(key = "empty") {
+                    EmptyState(
+                        icon = "check",
+                        title = "No changes",
+                        subtitle = "Your files match the last commit.",
+                    )
+                }
+                else -> {
+                    item(key = "changes-label") {
+                        SecLabel(
+                            text = "Changes · ${changes.size}",
+                            start = 18.dp,
+                            top = 16.dp,
+                            bottom = 6.dp,
+                        )
+                    }
+                    // A changed-file list can be thousands long. LazyColumn keeps only the
+                    // rows near the viewport composed, so opening the page no longer builds
+                    // one gesture-aware row per file before the first frame.
+                    items(changes, key = { it.path }) { change ->
                         GitSwipeDiscardRow(
                             change = change,
                             enabled = !busy,
@@ -1053,66 +1111,76 @@ internal fun GitSourceControlPage(
                             onToggleStage = { toggleStage(change, !change.staged) },
                         )
                     }
-                    Box(
-                        Modifier
-                            .padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 10.dp)
-                            .fillMaxWidth()
-                            .height(84.dp)
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(cc.field)
-                            .padding(horizontal = 14.dp, vertical = 12.dp),
-                    ) {
-                        if (message.isEmpty()) {
-                            Text(
-                                text = "Commit message",
-                                color = cc.muted,
-                                fontSize = 13.5.sp,
-                                fontFamily = Sans,
+                    item(key = "commit-box") {
+                        Box(
+                            Modifier
+                                .padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 10.dp)
+                                .fillMaxWidth()
+                                .height(84.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(cc.field)
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                        ) {
+                            if (message.isEmpty()) {
+                                Text(
+                                    text = "Commit message",
+                                    color = cc.muted,
+                                    fontSize = 13.5.sp,
+                                    fontFamily = Sans,
+                                )
+                            }
+                            BasicTextField(
+                                value = message,
+                                onValueChange = { message = it },
+                                cursorBrush = SolidColor(cc.accent),
+                                textStyle = TextStyle(
+                                    color = cc.text,
+                                    fontSize = 13.5.sp,
+                                    fontFamily = Sans,
+                                ),
+                                modifier = Modifier.fillMaxSize(),
                             )
                         }
-                        BasicTextField(
-                            value = message,
-                            onValueChange = { message = it },
-                            cursorBrush = SolidColor(cc.accent),
-                            textStyle = TextStyle(
-                                color = cc.text,
-                                fontSize = 13.5.sp,
-                                fontFamily = Sans,
-                            ),
-                            modifier = Modifier.fillMaxSize(),
-                        )
                     }
                     if (!GitService.identityConfigured()) {
-                        GitMessageLine(
-                            "Set your Git author name and email in Settings > Git and GitHub so commits use your identity.",
-                            error = false,
-                            warning = true,
-                        )
+                        item(key = "identity") {
+                            GitMessageLine(
+                                "Set your Git author name and email in Settings > Git and GitHub so commits use your identity.",
+                                error = false,
+                                warning = true,
+                            )
+                        }
                     }
-                    Row(
-                        Modifier
-                            .padding(horizontal = 16.dp),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        WideButton(
-                            text = "Commit",
-                            icon = "check",
-                            enabled = canCommit,
-                            primary = true,
-                            modifier = Modifier.weight(1f),
-                            onClick = { commit(andPush = false) },
-                        )
-                        WideButton(
-                            text = "Commit and push",
-                            icon = "up",
-                            enabled = canCommit && online && token != null && remoteUrl != null,
-                            primary = false,
-                            modifier = Modifier.weight(1f),
-                            onClick = { commit(andPush = true) },
-                        )
+                    item(key = "commit-buttons") {
+                        Row(
+                            Modifier
+                                .padding(horizontal = 16.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            WideButton(
+                                text = "Commit",
+                                icon = "check",
+                                enabled = canCommit,
+                                primary = true,
+                                modifier = Modifier.weight(1f),
+                                onClick = { commit(andPush = false) },
+                            )
+                            WideButton(
+                                text = "Commit and push",
+                                icon = "up",
+                                enabled = canCommit && online && token != null && remoteUrl != null,
+                                primary = false,
+                                modifier = Modifier.weight(1f),
+                                onClick = { commit(andPush = true) },
+                            )
+                        }
                     }
-                    error?.let { GitMessageLine(it, error = true) }
-                    note?.let { GitMessageLine(it, error = false) }
+                    error?.let { message ->
+                        item(key = "action-error") { GitMessageLine(message, error = true) }
+                    }
+                    note?.let { message ->
+                        item(key = "action-note") { GitMessageLine(message, error = false) }
+                    }
                 }
             }
         }
@@ -1130,7 +1198,9 @@ internal fun GitSourceControlPage(
                     hint = (snapshot?.behind ?: 0).takeIf { it > 0 }?.let { "behind $it" },
                     onClick = {
                         menuOpen = false
-                        remoteAction("Pull") { current -> GitHubRemote(projectRoot!!).pull(current) }
+                        projectRoot?.let { root ->
+                            remoteAction("Pull") { current -> GitHubRemote(root).pull(current) }
+                        }
                     },
                 )
                 com.closecode.ui.components.CcMenuItem(
@@ -1139,7 +1209,9 @@ internal fun GitSourceControlPage(
                     hint = (snapshot?.ahead ?: 0).takeIf { it > 0 }?.let { "ahead $it" },
                     onClick = {
                         menuOpen = false
-                        remoteAction("Push") { current -> GitHubRemote(projectRoot!!).push(current) }
+                        projectRoot?.let { root ->
+                            remoteAction("Push") { current -> GitHubRemote(root).push(current) }
+                        }
                     },
                 )
                 com.closecode.ui.components.CcMenuItem(
@@ -1216,7 +1288,9 @@ internal fun GitSourceControlPage(
                                 current = name == snapshot?.branch,
                                 onClick = {
                                     branchSheet = false
-                                    runAction("Switch branch") { GitService(projectRoot!!).checkout(name) }
+                                    projectRoot?.let { root ->
+                                        runAction("Switch branch") { GitService(root).checkout(name) }
+                                    }
                                 },
                             )
                         }
@@ -1232,8 +1306,10 @@ internal fun GitSourceControlPage(
                                 current = false,
                                 onClick = {
                                     branchSheet = false
-                                    runAction("Switch branch") {
-                                        checkoutGitRemoteBranch(projectRoot!!, name)
+                                    projectRoot?.let { root ->
+                                        runAction("Switch branch") {
+                                            checkoutGitRemoteBranch(root, name)
+                                        }
                                     }
                                 },
                             )
@@ -1261,10 +1337,12 @@ internal fun GitSourceControlPage(
             onCreate = { name ->
                 namingBranch = false
                 if (name.isNotEmpty()) {
-                    runAction("Create branch") {
-                        val git = GitService(projectRoot!!)
-                        git.createBranch(name).getOrThrow()
-                        git.checkout(name)
+                    projectRoot?.let { root ->
+                        runAction("Create branch") {
+                            val git = GitService(root)
+                            git.createBranch(name).getOrThrow()
+                            git.checkout(name)
+                        }
                     }
                 }
             },
@@ -1564,7 +1642,7 @@ internal fun HistoryPage(
 
         if (loadError != null) {
             com.closecode.ui.components.ErrorCard(
-                message = loadError!!,
+                message = loadError.orEmpty(),
                 onRetry = { refreshKey++ },
             )
             return@Column
@@ -1893,7 +1971,7 @@ internal fun CommitPage(
                 )
             }
 
-            current.files.forEach { file ->
+            current.files.take(COMMIT_FILE_PREVIEW).forEach { file ->
                 CommitFileRow(
                     kind = file.kind,
                     name = file.path.substringAfterLast('/'),
@@ -1903,6 +1981,15 @@ internal fun CommitPage(
                     else "",
                     onClick = { onDiff(commitId, file.path) },
                     selected = file.path == previewPath,
+                )
+            }
+            if (current.files.size > COMMIT_FILE_PREVIEW) {
+                Text(
+                    text = "and ${current.files.size - COMMIT_FILE_PREVIEW} more files",
+                    color = cc.muted,
+                    fontSize = 12.sp,
+                    fontFamily = Sans,
+                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 8.dp),
                 )
             }
 
@@ -2090,6 +2177,7 @@ internal fun DiffScreen(
     var rows by remember(path, commitId) { mutableStateOf<List<com.closecode.ui.git.DiffRow>?>(null) }
     var failed by remember(path, commitId) { mutableStateOf(false) }
     var binary by remember(path, commitId) { mutableStateOf(false) }
+    var tooLarge by remember(path, commitId) { mutableStateOf(false) }
     var revealed by remember(path, commitId) { mutableStateOf(emptyMap<Int, Int>()) }
     var busy by remember(path, commitId) { mutableStateOf(false) }
     var error by remember(path, commitId) { mutableStateOf<String?>(null) }
@@ -2105,24 +2193,32 @@ internal fun DiffScreen(
             failed = true
             return@LaunchedEffect
         }
+        failed = false
+        binary = false
+        tooLarge = false
         staged = withContext(Dispatchers.IO) {
             GitService(root).snapshot().getOrNull()?.staged?.any { it.path == path } == true
         }
-        val loaded = withContext(Dispatchers.IO) {
+        val outcome = withContext(Dispatchers.IO) {
             runCatching {
                 val id = commitId
                 if (id == null) {
-                    val old = GitService(root).fileAtHead(path).getOrNull()
                     val file = java.io.File(root, path)
+                    // Check the working-tree size before reading it into memory. The HEAD
+                    // side enforces the same limit on its blob.
+                    if (file.isFile && file.length() > GIT_PREVIEW_MAX_BYTES) {
+                        throw PreviewTooLargeException()
+                    }
+                    val old = GitService(root).fileAtHead(path).getOrThrow()
                     old to if (file.isFile) file.readBytes() else ByteArray(0)
                 } else {
-                    val sides = GitService(root).commitFileContents(id, path).getOrNull()
-                    (sides?.first) to (sides?.second ?: ByteArray(0))
+                    val sides = GitService(root).commitFileContents(id, path).getOrThrow()
+                    (sides.first) to (sides.second ?: ByteArray(0))
                 }
-            }.getOrNull()
+            }
         }
-        if (loaded == null) {
-            failed = true
+        val loaded = outcome.getOrElse { failure ->
+            if (failure is PreviewTooLargeException) tooLarge = true else failed = true
             return@LaunchedEffect
         }
         if (loaded.first?.take(8000)?.any { it == 0.toByte() } == true ||
@@ -2154,6 +2250,7 @@ internal fun DiffScreen(
                     rows = null
                     failed = false
                     binary = false
+                    tooLarge = false
                     reloadKey++
                     busy = false
                 }
@@ -2230,8 +2327,16 @@ internal fun DiffScreen(
                 rows = null
                 failed = false
                 binary = false
+                tooLarge = false
                 reloadKey++
             }
+            tooLarge -> Text(
+                text = "File too large to preview",
+                color = c.mock.muted,
+                fontSize = 13.sp,
+                fontFamily = Sans,
+                modifier = Modifier.padding(24.dp),
+            )
             binary -> Text(
                 text = "Binary file, no preview",
                 color = c.mock.muted,

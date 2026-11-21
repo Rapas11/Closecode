@@ -62,6 +62,8 @@ object OpenCodeConfig {
         "closecode package*",
         "closecode release*",
         "closecode app",
+        "closecode apps list*",
+        "closecode apps info*",
         "closecode logcat*",
         "closecode doctor*",
         "closecode downloads*",
@@ -103,6 +105,8 @@ object OpenCodeConfig {
         "closecode run*",
         "closecode restart*",
         "closecode ui*",
+        "closecode input*",
+        "closecode screenshot*",
         "closecode test-ui*",
         "closecode apps install*",
         "closecode apps uninstall*",
@@ -125,6 +129,14 @@ object OpenCodeConfig {
         "closecode_launch",
         "closecode_ui_dump",
         "closecode_ui_assert",
+        "closecode_ui_tap",
+        "closecode_ui_back",
+        "closecode_ui_swipe",
+        "closecode_ui_type",
+        "closecode_ui_scroll",
+        "closecode_ui_wait",
+        "closecode_screenshot",
+        "closecode_apps_launch",
     )
 
     /** Destructive or privileged shell work asks first. */
@@ -265,9 +277,15 @@ object OpenCodeConfig {
     /** The one-time marker saying the permission upgrade ran, and owned by the user since. */
     fun stamp(configHome: File): File = File(directory(configHome), ".closecode-permissions")
 
-    /** The one-time marker for the shell policy that makes app testing ask first. */
+    /**
+     * The one-time marker for the shell policy that makes app testing ask first.
+     *
+     * The suffix is the policy version: bump it whenever a command is added to [SAFE_SHELL] or
+     * [TEST_APP_ASKS], so an existing config gets the new rule even though its old marker
+     * exists. The migration replaces only the rules this policy owns, so it is safe to re-run.
+     */
     fun shellPolicyStamp(configHome: File): File =
-        File(directory(configHome), ".closecode-shell-policy")
+        File(directory(configHome), ".closecode-shell-policy-2")
 
     /**
      * Replaces the old open shell with the ordered policy: routine build/check work stays
@@ -308,9 +326,12 @@ object OpenCodeConfig {
         return saved && runCatching { shellPolicyStamp(configHome).createNewFile() }.isSuccess
     }
 
-    /** The one-time marker for the MCP test-tool asks. */
+    /**
+     * The one-time marker for the MCP test-tool asks. Bump the suffix when [MCP_TEST_APP_ASKS]
+     * gains a tool, so existing configs get the new ask instead of the wildcard allow.
+     */
     fun mcpPolicyStamp(configHome: File): File =
-        File(directory(configHome), ".closecode-mcp-policy")
+        File(directory(configHome), ".closecode-mcp-policy-2")
 
     /**
      * Adds the asks for the MCP tools that install, launch or drive the app. A rule the user

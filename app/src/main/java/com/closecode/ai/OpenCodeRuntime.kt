@@ -49,14 +49,14 @@ object OpenCodeRuntime {
             Package("musl-1.2.6-r3.apk", "2e17864102278d9049c3a56f1bceed9e8cf287065617e579325123443daed8a5"),
             Package("libgcc-15.2.0-r5.apk", "369aaa6e9d099a737bad6dd3e6c2fe7bb1547ca26d22b94ee0411228f709b403"),
             Package("libstdc++-15.2.0-r5.apk", "2302e766d4e4926038ec166ecb85837ee884576115236ddb565e3a5fca4a11d7"),
-            Package("zlib-1.3.2-r1.apk", "1f77a542ac6634761b9fe38d8bdca19b154071dcfa25432e73f2bc8a0740a33f"),
+            Package("zlib-1.4-r0.apk", "d3e30d012a3445222b0b4a28f1d4d97ce67387f8b48561921111696da174f0de"),
         )
 
         "x86_64" -> listOf(
             Package("musl-1.2.6-r3.apk", "e142255d0fa397f14318996bc10378093dcc069dc3dd1b6818c8f28a789c21da"),
             Package("libgcc-15.2.0-r5.apk", "393dcd32629f06d7d85409c272d142d0c082772d10b87ef55ee82f47de3be637"),
             Package("libstdc++-15.2.0-r5.apk", "14c987b556f5385a5db18376e788c75f37d85321b8dc1920d926ea7daac1d6f6"),
-            Package("zlib-1.3.2-r1.apk", "63aeea03c15a2f9018f81805cfc8aa926bdf5cd68921f22149c2fbb5d0ee9f47"),
+            Package("zlib-1.4-r0.apk", "7b05bc778b8b25cd880835b40114182bd4d1581717504d0129c810c0a14291cb"),
         )
 
         else -> emptyList()
@@ -96,7 +96,12 @@ object OpenCodeRuntime {
      *
      * The loader, ready to start the program.
      */
-    fun ensure(context: Context, arch: String, onProgress: (Int) -> Unit): File {
+    fun ensure(
+        context: Context,
+        arch: String,
+        onStage: (String?) -> Unit = {},
+        onProgress: (Int) -> Unit,
+    ): File {
         val list = packages(arch)
         if (list.isEmpty()) {
             throw IllegalStateException("This phone's CPU has no Linux runtime for OpenCode.")
@@ -110,6 +115,7 @@ object OpenCodeRuntime {
         list.forEachIndexed { index, pkg ->
             val archive = packageFile(context, arch, pkg)
             if (!archive.isFile || archive.length() == 0L || Downloads.sha256(archive) != pkg.sha256) {
+                onStage(null)
                 Downloads.get(
                     url(arch, pkg.file),
                     archive,
@@ -121,8 +127,10 @@ object OpenCodeRuntime {
                 archive.delete()
                 throw IllegalStateException("The ${pkg.file} download did not match its hash.")
             }
+            onStage("Unpacking the runtime…")
             TarReader.extractInto(archive.inputStream(), root(context))
         }
+        onStage(null)
 
         val loader = loader(context, arch)
         if (!loader.isFile) {

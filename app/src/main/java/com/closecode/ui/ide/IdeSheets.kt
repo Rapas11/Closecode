@@ -179,7 +179,7 @@ fun IdeBottomSheet(
             // half under it, with the buttons the first thing to go.
             .imePadding()
             .clickable(
-                interactionSource = MutableInteractionSource(),
+                interactionSource = remember { MutableInteractionSource() },
                 indication = null,
                 onClick = onDismiss,
             ),
@@ -195,7 +195,7 @@ fun IdeBottomSheet(
                 // handler at all, so taps on the sheet body would fall through to the scrim and
                 // dismiss the sheet the user is reading.
                 .clickable(
-                    interactionSource = MutableInteractionSource(),
+                    interactionSource = remember { MutableInteractionSource() },
                     indication = null,
                     onClick = {},
                 )
@@ -793,7 +793,7 @@ fun IdeNameDialog(
             .fillMaxSize()
             .background(c.scrim)
             .clickable(
-                interactionSource = MutableInteractionSource(),
+                interactionSource = remember { MutableInteractionSource() },
                 indication = null,
                 onClick = onDismiss,
             ),
@@ -812,7 +812,7 @@ fun IdeNameDialog(
                 // Enabled no-op: a disabled clickable would let the tap fall through to the scrim
                 // and dismiss the dialog before the field took focus.
                 .clickable(
-                    interactionSource = MutableInteractionSource(),
+                    interactionSource = remember { MutableInteractionSource() },
                     indication = null,
                     onClick = {},
                 )
@@ -925,7 +925,7 @@ fun IdeConfirmDialog(
             .fillMaxSize()
             .background(c.scrim)
             .clickable(
-                interactionSource = MutableInteractionSource(),
+                interactionSource = remember { MutableInteractionSource() },
                 indication = null,
                 onClick = onDismiss,
             ),
@@ -938,7 +938,7 @@ fun IdeConfirmDialog(
                 .background(c.mock.panel)
                 .border(1.dp, c.mock.divider, RoundedCornerShape(14.dp))
                 .clickable(
-                    interactionSource = MutableInteractionSource(),
+                    interactionSource = remember { MutableInteractionSource() },
                     indication = null,
                     onClick = {},
                 )
@@ -1112,7 +1112,7 @@ internal fun IdeRunSheet(
             .fillMaxSize()
             .background(c.scrim)
             .clickable(
-                interactionSource = MutableInteractionSource(),
+                interactionSource = remember { MutableInteractionSource() },
                 indication = null,
                 onClick = onDismiss,
             ),
@@ -1123,7 +1123,7 @@ internal fun IdeRunSheet(
                 .fillMaxWidth()
                 .fillMaxHeight(0.82f)
                 .clickable(
-                    interactionSource = MutableInteractionSource(),
+                    interactionSource = remember { MutableInteractionSource() },
                     indication = null,
                     onClick = {},
                 )
@@ -1178,7 +1178,7 @@ internal fun IdeRunSheet(
                     .clip(RoundedCornerShape(16.dp))
                     .background(c.mock.content)
                     .clickable(
-                        interactionSource = MutableInteractionSource(),
+                        interactionSource = remember { MutableInteractionSource() },
                         indication = null,
                         onClick = {},
                     )
@@ -1320,7 +1320,7 @@ internal fun IdeRunSheet(
                         .clip(RoundedCornerShape(16.dp))
                         .background(c.mock.content)
                         .clickable(
-                            interactionSource = MutableInteractionSource(),
+                            interactionSource = remember { MutableInteractionSource() },
                             indication = null,
                             onClick = {},
                         )

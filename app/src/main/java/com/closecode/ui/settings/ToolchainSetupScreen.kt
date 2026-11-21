@@ -5,22 +5,18 @@ import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -32,6 +28,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -41,9 +38,7 @@ import com.closecode.build.ToolchainHolder
 import com.closecode.build.ToolchainManifest
 import com.closecode.build.ToolchainState
 import com.closecode.build.ToolchainStore
-import com.closecode.ui.components.OutlineButton
-import com.closecode.ui.components.PrimaryButton
-import com.closecode.ui.components.TextLink
+import com.closecode.ui.CcIcon
 import com.closecode.ui.theme.LocalPageColors
 import com.closecode.ui.theme.Sans
 import kotlinx.coroutines.launch
@@ -61,7 +56,7 @@ fun ToolchainSetupScreen(
     onClose: () -> Unit,
     onDone: () -> Unit = {},
 ) {
-    val c = LocalPageColors.current
+    val c = LocalPageColors.current.mock
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val state by store.state.collectAsState()
@@ -73,6 +68,8 @@ fun ToolchainSetupScreen(
     // Measured per state so "Free space now" refreshes after a download changes it.
     val freeBytes = remember(state) { context.filesDir.usableSpace }
     val tooLow = freeBytes < ToolchainStore.FREE_SPACE_NEEDED_BYTES
+    // A paused download leaves its bytes behind; say so and offer to carry on from there.
+    val partialBytes = remember(state) { store.partialBytes() }
 
     val notificationPermission = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
@@ -85,295 +82,318 @@ fun ToolchainSetupScreen(
         ToolchainDownloadService.start(context)
     }
 
-    Column(
-        Modifier
-            .fillMaxSize()
-            .background(c.mock.page)
-            .statusBarsPadding()
-            .verticalScroll(rememberScrollState())
-            .padding(16.dp),
+    ToolchainScaffold(
+        title = "Build tools",
+        subtitle = "First-time setup",
+        onBack = onClose,
     ) {
-        Text(
-            text = "Build tools",
-            color = c.brightText,
-            fontSize = 20.sp,
-            fontFamily = Sans,
-            fontWeight = FontWeight.Bold,
-        )
-        Spacer(Modifier.height(6.dp))
-
         if (!is64Bit) {
-            Text(
-                text = "Building needs a 64-bit phone.",
-                color = c.brightText,
-                fontSize = 14.sp,
-                fontFamily = Sans,
-                lineHeight = 20.sp,
-            )
-            CloseLink(c.textMuted, onClose)
-            return@Column
-        }
+            item {
+                TcHelpText("Building needs a 64-bit phone.")
+            }
+        } else {
+            when (val current = state) {
+                ToolchainState.NotStarted -> {
+                    item {
+                        TcHelpText(
+                            "To build Android apps on this phone, CloseCode needs to download " +
+                                "its build tools once. After that, building works without " +
+                                "internet.",
+                        )
+                    }
+                    if (partialBytes > 0) {
+                        item {
+                            TcHelpText(
+                                "Your last download was paused. It continues from " +
+                                    "${humanSize(partialBytes)} already on the phone.",
+                            )
+                        }
+                    }
+                    item {
+                        TcGroupCard {
+                            TcFactRow("Download size", humanSize(toolchain.totalBytes))
+                            if (partialBytes > 0) {
+                                TcFactRow("Already downloaded", humanSize(partialBytes))
+                            }
+                            TcFactRow("Free space needed", "1.5 GB")
+                            TcFactRow("Free space now", humanSize(freeBytes), danger = tooLow)
+                        }
+                    }
+                    item {
+                        TcGroupCard {
+                            TcToolRow(
+                                icon = "down",
+                                tile = TcTile.Blue,
+                                title = "Use mobile data",
+                                subtitle = "Off: downloads wait for Wi-Fi",
+                                onClick = {
+                                    val next = !allowMobile
+                                    allowMobile = next
+                                    store.setMobileAllowed(next)
+                                },
+                                showDivider = false,
+                            ) {
+                                Switch(
+                                    checked = allowMobile,
+                                    onCheckedChange = { checked ->
+                                        allowMobile = checked
+                                        store.setMobileAllowed(checked)
+                                    },
+                                    colors = SwitchDefaults.colors(
+                                        checkedTrackColor = c.accent,
+                                        checkedThumbColor = c.onAccent,
+                                        uncheckedTrackColor = c.track,
+                                        uncheckedThumbColor = c.muted,
+                                        uncheckedBorderColor = Color.Transparent,
+                                        checkedBorderColor = Color.Transparent,
+                                    ),
+                                )
+                            }
+                        }
+                    }
+                    if (store.needsUpdate()) {
+                        item { TcHelpText("Build tools need an update.") }
+                    }
+                    item {
+                        TcButton(
+                            text = if (store.needsUpdate()) {
+                                "Update build tools"
+                            } else if (partialBytes > 0) {
+                                "Continue download"
+                            } else {
+                                "Download build tools"
+                            },
+                            onClick = { startDownload() },
+                            primary = true,
+                            enabled = !tooLow,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 22.dp),
+                        )
+                    }
+                    if (tooLow) {
+                        item {
+                            Text(
+                                text = "Not enough storage. You need 1.5 GB free. Free up " +
+                                    "space and try again.",
+                                color = c.danger,
+                                fontSize = 12.sp,
+                                fontFamily = Sans,
+                                lineHeight = 18.sp,
+                                modifier = Modifier.padding(horizontal = 22.dp, vertical = 6.dp),
+                            )
+                        }
+                    }
+                }
 
-        when (val current = state) {
-            ToolchainState.NotStarted -> {
-                Text(
-                    text = "To build Android apps on this phone, CloseCode needs to download " +
-                        "its build tools once. After that, building works without internet.",
-                    color = c.textMuted,
-                    fontSize = 13.sp,
-                    fontFamily = Sans,
-                    lineHeight = 19.sp,
-                )
-                Spacer(Modifier.height(16.dp))
-                FactRow("Download size", humanSize(toolchain.totalBytes))
-                FactRow("Free space needed", "1.5 GB")
-                FactRow("Free space now", humanSize(freeBytes), danger = tooLow)
-                Spacer(Modifier.height(12.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text(
+                is ToolchainState.Downloading -> {
+                    item { DownloadLine(current) }
+                    item {
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 22.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            TcButton(
+                                text = "Pause",
+                                onClick = {
+                                    ToolchainDownloadService.send(
+                                        context,
+                                        ToolchainDownloadService.ACTION_PAUSE,
+                                    )
+                                },
+                                modifier = Modifier.weight(1f),
+                            )
+                            TcButton(
+                                text = "Cancel",
+                                onClick = {
+                                    ToolchainDownloadService.send(
+                                        context,
+                                        ToolchainDownloadService.ACTION_CANCEL,
+                                    )
+                                },
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
+                }
+
+                ToolchainState.WaitingForWifi -> {
+                    item { TcHelpText("Waiting for Wi-Fi.") }
+                    item {
+                        TcButton(
                             text = "Use mobile data",
-                            color = c.text,
+                            onClick = {
+                                allowMobile = true
+                                store.setMobileAllowed(true)
+                            },
+                            primary = true,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 22.dp),
+                        )
+                    }
+                }
+
+                is ToolchainState.Verifying, ToolchainState.Checking -> {
+                    item { TcHelpText("Checking files…") }
+                }
+
+                is ToolchainState.Unpacking -> {
+                    item { TcHelpText("Unpacking ${current.label}…") }
+                }
+
+                ToolchainState.Ready -> {
+                    item {
+                        TcGroupCard {
+                            Row(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 16.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                CcIcon("check", c.green, 20.dp)
+                                Text(
+                                    text = "Build tools are ready.",
+                                    color = c.green,
+                                    fontSize = 14.sp,
+                                    fontFamily = Sans,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
+                        }
+                    }
+                    item {
+                        TcGroupCard {
+                            TcFactRow("Version", "Kotlin ${toolchain.kotlin}")
+                            TcFactRow("Size on phone", humanSize(store.sizeOnPhone()))
+                        }
+                    }
+                    item {
+                        Column(
+                            Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 22.dp, vertical = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            TcButton(
+                                text = "Check files",
+                                onClick = {
+                                    scope.launch {
+                                        val bad = store.verifyAll()
+                                        message = if (bad.isEmpty()) {
+                                            "All files check out."
+                                        } else {
+                                            "Some files were damaged. Downloading them again…"
+                                        }
+                                        if (bad.isNotEmpty()) startDownload()
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            TcButton(
+                                text = "Check for updates",
+                                onClick = {
+                                    scope.launch {
+                                        val outdated = store.needsUpdate()
+                                        message = if (outdated) {
+                                            "A newer set of build tools is ready. Downloading it…"
+                                        } else {
+                                            "You have the latest build tools."
+                                        }
+                                        if (outdated) startDownload()
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            Text(
+                                text = "Delete build tools",
+                                color = c.danger,
+                                fontSize = 13.sp,
+                                fontFamily = Sans,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier
+                                    .clickable { confirmDelete = true }
+                                    .padding(vertical = 10.dp),
+                            )
+                        }
+                    }
+                }
+
+                is ToolchainState.Failed -> {
+                    item {
+                        Text(
+                            text = current.message,
+                            color = c.danger,
                             fontSize = 13.sp,
                             fontFamily = Sans,
-                        )
-                        Text(
-                            text = "Off: downloads wait for Wi-Fi.",
-                            color = c.textFaint,
-                            fontSize = 11.sp,
-                            fontFamily = Sans,
+                            lineHeight = 19.sp,
+                            modifier = Modifier.padding(horizontal = 22.dp, vertical = 6.dp),
                         )
                     }
-                    SetupSwitch(checked = allowMobile) { checked ->
-                        allowMobile = checked
-                        store.setMobileAllowed(checked)
+                    item {
+                        TcButton(
+                            text = "Try again",
+                            onClick = { startDownload() },
+                            primary = true,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 22.dp),
+                        )
                     }
                 }
-                if (store.needsUpdate()) {
-                    Spacer(Modifier.height(10.dp))
-                    Text(
-                        text = "Build tools need an update.",
-                        color = c.text,
-                        fontSize = 13.sp,
-                        fontFamily = Sans,
-                    )
-                }
-                Spacer(Modifier.height(16.dp))
-                PrimaryButton(
-                    label = if (store.needsUpdate()) "Update build tools" else "Download build tools",
-                    onClick = { startDownload() },
-                    enabled = !tooLow,
-                )
-                if (tooLow) {
-                    Spacer(Modifier.height(8.dp))
-                    Text(
-                        text = "Not enough storage. You need 1.5 GB free. Free up space and try again.",
-                        color = c.error,
-                        fontSize = 12.sp,
-                        fontFamily = Sans,
-                        lineHeight = 18.sp,
-                    )
-                }
             }
 
-            is ToolchainState.Downloading -> {
-                DownloadLine(current)
-                Spacer(Modifier.height(16.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    OutlineButton(
-                        label = "Pause",
-                        onClick = { ToolchainDownloadService.send(context, ToolchainDownloadService.ACTION_PAUSE) },
-                        modifier = Modifier.weight(1f),
-                    )
-                    OutlineButton(
-                        label = "Cancel",
-                        onClick = { ToolchainDownloadService.send(context, ToolchainDownloadService.ACTION_CANCEL) },
-                        modifier = Modifier.weight(1f),
-                    )
-                }
+            message?.let { line ->
+                item { TcHelpText(line) }
             }
 
-            ToolchainState.WaitingForWifi -> {
-                Text(
-                    text = "Waiting for Wi-Fi",
-                    color = c.text,
-                    fontSize = 14.sp,
-                    fontFamily = Sans,
-                    fontWeight = FontWeight.Medium,
-                )
-                Spacer(Modifier.height(12.dp))
-                PrimaryButton(
-                    label = "Use mobile data",
-                    onClick = {
-                        allowMobile = true
-                        store.setMobileAllowed(true)
-                    },
-                )
-            }
-
-            is ToolchainState.Verifying, ToolchainState.Checking -> {
-                Text(
-                    text = "Checking files…",
-                    color = c.text,
-                    fontSize = 13.sp,
-                    fontFamily = Sans,
-                )
-            }
-
-            ToolchainState.Ready -> {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(text = "✓", color = c.mock.green, fontSize = 16.sp, fontFamily = Sans)
-                    Spacer(Modifier.size(6.dp))
-                    Text(
-                        text = "Build tools are ready.",
-                        color = c.mock.green,
-                        fontSize = 14.sp,
-                        fontFamily = Sans,
-                        fontWeight = FontWeight.Medium,
-                    )
-                }
-                Spacer(Modifier.height(14.dp))
-                FactRow("Version", "Kotlin ${toolchain.kotlin}")
-                FactRow("Size on phone", humanSize(store.sizeOnPhone()))
-                Spacer(Modifier.height(14.dp))
-                OutlineButton(
-                    label = "Check files",
-                    onClick = {
-                        scope.launch {
-                            val bad = store.verifyAll()
-                            message = if (bad.isEmpty()) {
-                                "All files check out."
-                            } else {
-                                "Some files were damaged. Downloading them again…"
-                            }
-                            if (bad.isNotEmpty()) startDownload()
+            item { TcSectionLabel("Licenses") }
+            item {
+                TcHelpText(
+                    toolchain.files
+                        .filter {
+                            it.id == "kotlin-compiler" || it.id == "ecj" || it.id == "r8" ||
+                                it.id == "kotlin-stdlib" || it.id == "android-jar"
                         }
-                    },
-                )
-                Spacer(Modifier.height(8.dp))
-                OutlineButton(
-                    label = "Check for updates",
-                    onClick = {
-                        scope.launch {
-                            val outdated = store.needsUpdate()
-                            message = if (outdated) {
-                                "A newer set of build tools is ready. Downloading it…"
-                            } else {
-                                "You have the latest build tools."
-                            }
-                            if (outdated) startDownload()
-                        }
-                    },
-                )
-                Spacer(Modifier.height(8.dp))
-                TextLink(
-                    label = "Delete build tools",
-                    onClick = { confirmDelete = true },
-                    color = c.error,
+                        .joinToString(" · ") { "${it.id} ${it.version} (${it.license})" } +
+                        ". aapt2 ${toolchain.aapt2.version}: ${toolchain.aapt2.license}. " +
+                        "The debug signing key never leaves this phone; apksig is part of " +
+                        "the app.",
                 )
             }
-
-            is ToolchainState.Failed -> {
-                Text(
-                    text = current.message,
-                    color = c.error,
-                    fontSize = 13.sp,
-                    fontFamily = Sans,
-                    lineHeight = 19.sp,
-                )
-                Spacer(Modifier.height(16.dp))
-                PrimaryButton(label = "Try again", onClick = { startDownload() })
-            }
         }
+    }
 
-        message?.let { line ->
-            Spacer(Modifier.height(10.dp))
-            Text(
-                text = line,
-                color = c.textMuted,
-                fontSize = 12.sp,
-                fontFamily = Sans,
-                lineHeight = 18.sp,
-            )
-        }
-
-        if (confirmDelete) {
-            Spacer(Modifier.height(12.dp))
-            Column(
-                Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(10.dp))
-                    .border(1.dp, c.fieldBorder, RoundedCornerShape(10.dp))
-                    .padding(12.dp),
-            ) {
-                Text(
-                    text = "Delete the build tools? You can download them again.",
-                    color = c.text,
-                    fontSize = 13.sp,
-                    fontFamily = Sans,
-                    lineHeight = 19.sp,
-                )
-                Spacer(Modifier.height(10.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    OutlineButton(
-                        label = "Delete",
-                        onClick = {
-                            confirmDelete = false
-                            message = if (ToolchainHolder.deleteEverything(context)) {
-                                "Build tools deleted."
-                            } else {
-                                "Could not delete the build tools."
-                            }
-                        },
-                        modifier = Modifier.weight(1f),
-                    )
-                    OutlineButton(
-                        label = "Cancel",
-                        onClick = { confirmDelete = false },
-                        modifier = Modifier.weight(1f),
-                    )
+    if (confirmDelete) {
+        CcPopup(
+            title = "Delete build tools?",
+            subtitle = "You can download them again.",
+            onDismiss = { confirmDelete = false },
+            actions = {
+                CcPopupButton("Cancel", onClick = { confirmDelete = false })
+                CcPopupButton(
+                    "Delete",
+                    style = PopupButtonStyle.Danger,
+                ) {
+                    confirmDelete = false
+                    message = if (ToolchainHolder.deleteEverything(context)) {
+                        "Build tools deleted."
+                    } else {
+                        "Could not delete the build tools."
+                    }
                 }
-            }
-        }
-
-        Spacer(Modifier.height(20.dp))
-        Text(
-            text = "Licenses",
-            color = c.brightText,
-            fontSize = 14.sp,
-            fontFamily = Sans,
-            fontWeight = FontWeight.Medium,
-        )
-        Spacer(Modifier.height(4.dp))
-        Text(
-            text = toolchain.files
-                .filter { it.id == "kotlin-compiler" || it.id == "ecj" || it.id == "r8" ||
-                    it.id == "kotlin-stdlib" || it.id == "android-jar" }
-                .joinToString(" · ") { "${it.id} ${it.version} (${it.license})" } +
-                ". aapt2 ${toolchain.aapt2.version}: ${toolchain.aapt2.license}. " +
-                "The debug signing key never leaves this phone; apksig is part of the app.",
-            color = c.textFaint,
-            fontSize = 11.sp,
-            fontFamily = Sans,
-            lineHeight = 16.sp,
-        )
-        Spacer(Modifier.height(16.dp))
-        Box(
-            Modifier
-                .align(Alignment.CenterHorizontally)
-                .clickable(onClick = onClose)
-                .padding(12.dp),
-            contentAlignment = Alignment.Center,
-        ) {
-            Text(text = "Close", color = c.textMuted, fontSize = 14.sp, fontFamily = Sans)
-        }
+            },
+        ) {}
     }
 }
 
 /** The progress bar and the exact line: "Downloading 3 of 14 · 120 MB of 260 MB". */
 @Composable
 private fun DownloadLine(current: ToolchainState.Downloading) {
-    val c = LocalPageColors.current
+    val c = LocalPageColors.current.mock
     val doneMb = current.doneBytes / 1_048_576
     val totalMb = current.totalBytes / 1_048_576
     Text(
@@ -381,14 +401,16 @@ private fun DownloadLine(current: ToolchainState.Downloading) {
         color = c.text,
         fontSize = 13.sp,
         fontFamily = Sans,
+        modifier = Modifier.padding(horizontal = 22.dp),
     )
     Spacer(Modifier.height(8.dp))
     Box(
         Modifier
             .fillMaxWidth()
+            .padding(horizontal = 22.dp)
             .height(8.dp)
             .clip(RoundedCornerShape(4.dp))
-            .background(c.panel2),
+            .background(c.field),
     ) {
         Box(
             Modifier
@@ -408,67 +430,32 @@ private fun DownloadLine(current: ToolchainState.Downloading) {
         Spacer(Modifier.height(8.dp))
         Text(
             text = note,
-            color = c.textMuted,
+            color = c.muted,
             fontSize = 12.sp,
             fontFamily = Sans,
+            modifier = Modifier.padding(horizontal = 22.dp),
         )
     }
 }
 
-/** One `label … value` line, red on the value when it is a problem. */
+/** One `label … value` line inside a [TcGroupCard]. */
 @Composable
-private fun FactRow(label: String, value: String, danger: Boolean = false) {
-    val c = LocalPageColors.current
+private fun TcFactRow(label: String, value: String, danger: Boolean = false) {
+    val c = LocalPageColors.current.mock
     Row(
         Modifier
             .fillMaxWidth()
-            .padding(vertical = 4.dp),
+            .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(text = label, color = c.textMuted, fontSize = 13.sp, fontFamily = Sans)
+        Text(text = label, color = c.muted, fontSize = 13.sp, fontFamily = Sans)
         Spacer(Modifier.weight(1f))
         Text(
             text = value,
-            color = if (danger) c.error else c.text,
+            color = if (danger) c.danger else c.text,
             fontSize = 13.sp,
             fontFamily = Sans,
+            fontWeight = FontWeight.SemiBold,
         )
-    }
-}
-
-/** The small pill switch the developer rows use. */
-@Composable
-private fun SetupSwitch(checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
-    val c = LocalPageColors.current
-    Box(
-        Modifier
-            .padding(start = 12.dp)
-            .size(width = 38.dp, height = 22.dp)
-            .clip(RoundedCornerShape(11.dp))
-            .background(if (checked) c.accent else c.panel2)
-            .clickable { onCheckedChange(!checked) },
-        contentAlignment = if (checked) Alignment.CenterEnd else Alignment.CenterStart,
-    ) {
-        Box(
-            Modifier
-                .padding(horizontal = 3.dp)
-                .size(16.dp)
-                .clip(RoundedCornerShape(8.dp))
-                .background(androidx.compose.ui.graphics.Color.White),
-        )
-    }
-}
-
-@Composable
-private fun CloseLink(color: androidx.compose.ui.graphics.Color, onClose: () -> Unit) {
-    Spacer(Modifier.height(16.dp))
-    Box(
-        Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClose)
-            .padding(12.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(text = "Close", color = color, fontSize = 14.sp, fontFamily = Sans)
     }
 }

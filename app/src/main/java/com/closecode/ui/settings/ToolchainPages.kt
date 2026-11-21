@@ -1,5 +1,6 @@
 package com.closecode.ui.settings
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -180,6 +181,9 @@ internal fun ToolchainScaffold(
     content: LazyListScope.() -> Unit,
 ) {
     val c = LocalPageColors.current.mock
+    // Every page built on this scaffold handles Back itself, so the system button returns to
+    // the page below instead of leaving Settings for the editor.
+    BackHandler(onBack = onBack)
     Column(
         Modifier
             .fillMaxSize()
@@ -189,13 +193,12 @@ internal fun ToolchainScaffold(
         Row(
             Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 10.dp),
+                .padding(start = 14.dp, end = 14.dp, top = 8.dp, bottom = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Box(
                 Modifier
-                    .size(34.dp)
+                    .size(36.dp)
                     .clip(CircleShape)
                     .background(c.field)
                     .clickable(onClick = onBack),
@@ -203,29 +206,33 @@ internal fun ToolchainScaffold(
             ) {
                 CcIcon("back", c.text, 18.dp)
             }
-            Text(
-                text = title,
-                color = c.text,
-                fontSize = 16.sp,
-                fontFamily = Sans,
-                fontWeight = FontWeight.ExtraBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            if (subtitle != null) {
+            Spacer(Modifier.width(12.dp))
+            // Two lines, the app's header pattern: where the user came from in bold, the page
+            // they are on in muted text. A single row truncated the subtitle on long values.
+            Column(Modifier.weight(1f)) {
                 Text(
-                    text = subtitle,
-                    color = c.muted,
-                    fontSize = 12.sp,
+                    text = title,
+                    color = c.text,
+                    fontSize = 16.sp,
                     fontFamily = Sans,
+                    fontWeight = FontWeight.ExtraBold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
+                if (subtitle != null) {
+                    Text(
+                        text = subtitle,
+                        color = c.muted,
+                        fontSize = 12.sp,
+                        fontFamily = Sans,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
-            Spacer(Modifier.weight(1f))
             if (menu != null) {
                 Box(
-                    Modifier.size(34.dp),
+                    Modifier.size(36.dp),
                     contentAlignment = Alignment.Center,
                 ) { menu() }
             }
@@ -382,14 +389,17 @@ internal fun TcButton(
     modifier: Modifier = Modifier,
     primary: Boolean = false,
     danger: Boolean = false,
+    enabled: Boolean = true,
 ) {
     val c = LocalPageColors.current.mock
     val background = when {
+        !enabled -> c.cardMuted
         danger -> c.dangerBg
         primary -> c.accent
         else -> c.cardMuted
     }
     val foreground = when {
+        !enabled -> c.faint
         danger -> c.danger
         primary -> c.onAccent
         else -> c.text
@@ -399,7 +409,7 @@ internal fun TcButton(
             .height(44.dp)
             .clip(RoundedCornerShape(15.dp))
             .background(background)
-            .clickable(onClick = onClick),
+            .clickable(enabled = enabled, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
         Text(
@@ -1344,136 +1354,5 @@ private fun TcGradleStatusCard(installed: Boolean, loaded: Boolean = true) {
 }
 
 // ######################################################################
-// PART 6 of 6: SCREEN 5 - OPTIONAL PACKS
+// End of the Build and Toolchain screens.
 // ######################################################################
-
-/** What a pack is doing. */
-internal enum class TcPackState { NotInstalled, Installing, Installed }
-
-/** One pack. */
-internal data class TcPackEntry(
-    val id: String,
-    val icon: String,
-    val tile: TcTile,
-    val name: String,
-    val subtitle: String,
-    val state: TcPackState,
-)
-
-/** Everything the Optional packs screen shows. */
-internal data class TcOptionalPacksState(
-    val media: List<TcPackEntry>,
-    val languages: List<TcPackEntry>,
-)
-
-@Composable
-internal fun OptionalPacksScreen(
-    state: TcOptionalPacksState,
-    onBack: () -> Unit,
-    onInstall: (TcPackEntry) -> Unit,
-    onRemoveInstalled: (TcPackEntry) -> Unit = {},
-) {
-    var mediaOpen by remember { mutableStateOf(true) }
-    var languagesOpen by remember { mutableStateOf(true) }
-
-    ToolchainScaffold(title = "Optional packs", onBack = onBack) {
-        item {
-            TcHelpText(
-                "Extra tools for the terminal and OpenCode. They install into CloseCode and " +
-                    "can be removed any time.",
-            )
-        }
-        item {
-            Spacer(Modifier.height(6.dp))
-            TcFoldHeader("Media", state.media.size, mediaOpen) { mediaOpen = !mediaOpen }
-        }
-        if (mediaOpen) {
-            item { TcPackCard(state.media, onInstall, onRemoveInstalled) }
-        }
-        item {
-            Spacer(Modifier.height(6.dp))
-            TcFoldHeader("Languages", state.languages.size, languagesOpen) {
-                languagesOpen = !languagesOpen
-            }
-        }
-        if (languagesOpen) {
-            item { TcPackCard(state.languages, onInstall, onRemoveInstalled) }
-        }
-    }
-}
-
-/** A section that folds away, so a long list does not fill the screen. */
-@Composable
-internal fun TcFoldHeader(
-    title: String,
-    count: Int,
-    open: Boolean,
-    onToggle: () -> Unit,
-) {
-    val c = LocalPageColors.current.mock
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onToggle)
-            .padding(horizontal = 22.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Text(
-            text = title,
-            color = c.text,
-            fontSize = 14.sp,
-            fontFamily = Sans,
-            fontWeight = FontWeight.ExtraBold,
-        )
-        Text(
-            text = "$count",
-            color = c.muted,
-            fontSize = 12.sp,
-            fontFamily = Sans,
-        )
-        Spacer(Modifier.weight(1f))
-        Text(
-            text = if (open) "Hide" else "Show",
-            color = c.accent,
-            fontSize = 12.sp,
-            fontFamily = Sans,
-            fontWeight = FontWeight.SemiBold,
-        )
-    }
-}
-
-@Composable
-private fun TcPackCard(
-    packs: List<TcPackEntry>,
-    onInstall: (TcPackEntry) -> Unit,
-    onRemoveInstalled: (TcPackEntry) -> Unit,
-) {
-    val c = LocalPageColors.current.mock
-    TcGroupCard {
-        packs.forEachIndexed { index, pack ->
-            TcToolRow(
-                icon = pack.icon,
-                tile = pack.tile,
-                title = pack.name,
-                subtitle = pack.subtitle,
-                showDivider = index != packs.lastIndex,
-            ) {
-                when (pack.state) {
-                    TcPackState.Installing -> CircularProgressIndicator(
-                        Modifier.size(22.dp),
-                        color = c.accent,
-                        strokeWidth = 2.5.dp,
-                    )
-                    // The installed pill opens the same remove flow the row had before.
-                    TcPackState.Installed -> TcPillButton("Installed", primary = false) {
-                        onRemoveInstalled(pack)
-                    }
-                    TcPackState.NotInstalled -> TcPillButton("Install", primary = true) {
-                        onInstall(pack)
-                    }
-                }
-            }
-        }
-    }
-}

@@ -132,8 +132,13 @@ class McpServer(
                     })
                     addProperty(
                         "instructions",
-                        "CloseCode project tools. Ask the user before run, install, launch or UI " +
-                            "driving tools.",
+                        "CloseCode project tools for a phone IDE. closecode_describe, logcat, " +
+                            "apps_list and apps_info are read-only. Ask the user before run, " +
+                            "install, launch, app control, UI driving or screenshot tools. UI " +
+                            "tools: ui_dump, ui_tap, ui_back, ui_swipe, ui_type, ui_scroll, " +
+                            "ui_wait, ui_assert. Pass selectors as args, for example " +
+                            "[\"--text\",\"Sign in\"], and put the target app in the " +
+                            "package argument.",
                     )
                 }
                 Reply(200, result(id, result), mapOf("Mcp-Session-Id" to session))

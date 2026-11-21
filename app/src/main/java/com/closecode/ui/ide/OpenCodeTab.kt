@@ -372,13 +372,15 @@ private fun StartingScreen(
         if (status.downloading) {
             Spacer(Modifier.height(10.dp))
             Text(
-                text = "Downloading ${status.downloadPercent}%",
+                text = status.downloadLabel ?: "Downloading ${status.downloadPercent}%",
                 color = c.mock.muted,
                 fontSize = 11.5.sp,
                 fontFamily = Sans,
             )
-            Spacer(Modifier.height(6.dp))
-            DownloadBar(status.downloadPercent)
+            if (status.downloadLabel == null) {
+                Spacer(Modifier.height(6.dp))
+                DownloadBar(status.downloadPercent)
+            }
         }
     }
     Spacer(Modifier.height(12.dp))

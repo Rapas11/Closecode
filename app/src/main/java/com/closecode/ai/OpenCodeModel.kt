@@ -63,6 +63,8 @@ data class OpenCodeStatus(
     val downloading: Boolean = false,
     /** Percent of the current download, zero when nothing is downloading. */
     val downloadPercent: Int = 0,
+    /** What the app is doing when no percent makes sense, such as unpacking. Null while downloading. */
+    val downloadLabel: String? = null,
     /** Raised once for every server that answered. The web page reloads when it changes. */
     val generation: Int = 0,
     /** The loopback proxy port, or zero when the server is running without one. */

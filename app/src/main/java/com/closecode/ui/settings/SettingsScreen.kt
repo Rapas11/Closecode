@@ -33,11 +33,13 @@ import com.closecode.tools.ShellToolsManifest
 import com.closecode.tools.ShellToolsStore
 import com.closecode.ui.github.GitHubClient
 import com.closecode.ui.github.TokenStore
+import com.closecode.ui.ide.BackLog
 import com.closecode.ui.ide.DefaultTerminalCommands
 import com.closecode.ui.ide.GitHubSignIn
 import com.closecode.ui.ide.TERMINAL_COMMANDS_KEY
 import com.closecode.ui.ide.decodeCommands
 import com.closecode.ui.model.TemplateTab
+import com.closecode.ui.navigation.rememberScreenStack
 import com.closecode.ui.project.ProjectRepository
 import com.closecode.ui.theme.LocalCcColors
 import com.closecode.ui.theme.Sans
@@ -170,31 +172,7 @@ fun SettingsScreen(
         }
     }
 
-    var setupOpen by remember { mutableStateOf(false) }
-    var shellToolsOpen by remember { mutableStateOf(false) }
-    var optionalPacksOpen by remember { mutableStateOf(false) }
-    var gradleToolsOpen by remember { mutableStateOf(false) }
-    var nativeToolsOpen by remember { mutableStateOf(false) }
-    var sdkOpen by remember { mutableStateOf(false) }
-    var signingOpen by remember { mutableStateOf(false) }
-    var credentialsOpen by remember { mutableStateOf(false) }
-    var agentPermissionsOpen by remember { mutableStateOf(openAgentPermissions) }
-    // The notification asks for the permissions screen; the page opens once and the flag clears.
-    LaunchedEffect(openAgentPermissions) {
-        if (openAgentPermissions) {
-            agentPermissionsOpen = true
-            onAgentPermissionsConsumed()
-        }
-    }
-    var infoPage by remember { mutableStateOf<String?>(null) }
     var comingSoon by remember { mutableStateOf<String?>(null) }
-    var aiOpen by remember { mutableStateOf(false) }
-    var storageProjectsOpen by remember { mutableStateOf(false) }
-    var savedCommandsOpen by remember { mutableStateOf(false) }
-    var savedSignInsOpen by remember { mutableStateOf(false) }
-    var providerKeyOpen by remember { mutableStateOf(false) }
-    var projectLocationOpen by remember { mutableStateOf(false) }
-    var developerOpen by remember { mutableStateOf(false) }
     var confirmClearCaches by remember { mutableStateOf(false) }
     var confirmDeleteTools by remember { mutableStateOf(false) }
     var confirmSignOut by remember { mutableStateOf(false) }
@@ -203,129 +181,15 @@ fun SettingsScreen(
     val toolchainStore = remember(context) { ToolchainHolder.store(context) }
     val kv = remember(context) { SharedPreferencesKeyValueStore(context) }
 
-    if (developerOpen) {
-        DeveloperPage(onBack = { developerOpen = false })
-        return
-    }
-    if (sdkOpen) {
-        SdkManagerPage(
-            onBack = { sdkOpen = false },
-            // The existing licence page; the acceptance itself is never taken back.
-            onShowLicences = { infoPage = "licenses" },
-        )
-        return
-    }
-    if (signingOpen) {
-        SigningKeysPage(onBack = { signingOpen = false })
-        return
-    }
-    if (credentialsOpen) {
-        CredentialsPage(onBack = { credentialsOpen = false })
-        return
-    }
-    if (agentPermissionsOpen) {
-        AgentPermissionsPage(onBack = { agentPermissionsOpen = false })
-        return
-    }
-    if (aiOpen) {
-        SettingsInfoPage(
-            title = "OpenCode AI",
-            body = "OpenCode runs on this phone for the open project.\n\n" +
-                "This screen only sets up the runtime, the provider key and updates. " +
-                "Chat lives in the OpenCode tool, not in the editor.",
-            onBack = { aiOpen = false },
-        )
-        return
-    }
-    if (storageProjectsOpen) {
-        StorageProjectsPage(onBack = { storageProjectsOpen = false })
-        return
-    }
-    if (savedCommandsOpen) {
-        SavedCommandsPage(
-            store = kv,
-            onBack = { savedCommandsOpen = false; refreshKey++ },
-        )
-        return
-    }
-    if (providerKeyOpen) {
-        ProviderKeyPage(
-            keySet = live.providerKeySet,
-            authCommand = remember(context) { OpenCode.authCommand(context) },
-            onBack = { providerKeyOpen = false },
-        )
-        return
-    }
-    if (projectLocationOpen) {
-        ProjectLocationPage(
-            path = live.projectRoot,
-            onBack = { projectLocationOpen = false },
-        )
-        return
-    }
-    val page = infoPage
-    if (page != null) {
-        when (page) {
-            "privacy" -> SettingsInfoPage("Privacy", PrivacyText) { infoPage = null }
-            "licenses" -> SettingsInfoPage("Open source licenses", LicensesText) { infoPage = null }
-            "location" -> SettingsInfoPage(
-                "Project location",
-                "Projects are stored at:\n\n${live.projectRoot}\n\n" +
-                    "Changing the folder is not available in this build.",
-            ) { infoPage = null }
-            else -> SettingsInfoPage(page, "") { infoPage = null }
-        }
-        return
-    }
-    if (setupOpen) {
-        ToolchainSetupScreen(
-            store = toolchainStore,
-            onClose = {
-                setupOpen = false
-                refreshKey++
-            },
-        )
-        return
-    }
-    if (shellToolsOpen) {
-        ShellToolsPage(
-            onBack = { shellToolsOpen = false; refreshKey++ },
-            onChanged = { refreshKey++ },
-        )
-        return
-    }
-    if (optionalPacksOpen) {
-        OptionalPacksPage(
-            onBack = { optionalPacksOpen = false; refreshKey++ },
-            onChanged = { refreshKey++ },
-        )
-        return
-    }
-    if (gradleToolsOpen) {
-        GradleToolsPage(
-            onBack = { gradleToolsOpen = false; refreshKey++ },
-            onOpenSdk = { sdkOpen = true },
-            onChanged = { refreshKey++ },
-        )
-        return
-    }
-    if (nativeToolsOpen) {
-        NativeToolsPage(
-            onBack = { nativeToolsOpen = false; refreshKey++ },
-            onOpenGradle = {
-                nativeToolsOpen = false
-                gradleToolsOpen = true
-            },
-            onChanged = { refreshKey++ },
-        )
-        return
-    }
+    // Every full-screen page is one entry on this stack. Back is a pop, and because the handler
+    // below is composed before anything else can leave the route, it can never be skipped.
+    val pages = rememberScreenStack<SettingsDestination>()
 
     val tokenStore = remember(context) { TokenStore(context) }
     var githubToken by remember { mutableStateOf(tokenStore.read()) }
     var githubLogin by remember { mutableStateOf<String?>(null) }
-    var signInOpen by remember { mutableStateOf(false) }
     val gitHubClient = remember { GitHubClient() }
+    val authCommand = remember(context) { OpenCode.authCommand(context) }
     LaunchedEffect(githubToken) {
         val token = githubToken
         githubLogin = if (token == null) {
@@ -334,37 +198,25 @@ fun SettingsScreen(
             withContext(Dispatchers.IO) { gitHubClient.currentUser(token).getOrNull()?.login }
         }
     }
-    if (signInOpen) {
-        GitHubSignIn(
-            onSignedIn = { token ->
-                val stored = tokenStore.write(token)
-                githubToken = token
-                signInOpen = false
-                onGitHubChanged()
-                if (!stored) {
-                    android.widget.Toast.makeText(
-                        context,
-                        "Signed in for this session only: this phone cannot store the token securely.",
-                        android.widget.Toast.LENGTH_LONG,
-                    ).show()
-                }
-            },
-            onDismiss = { signInOpen = false },
-        )
-        return
+
+    // The notification asks for the permissions screen; the page opens once and the flag clears.
+    LaunchedEffect(openAgentPermissions) {
+        if (openAgentPermissions) {
+            if (!pages.contains(SettingsDestination.AgentPermissions)) {
+                pages.push(SettingsDestination.AgentPermissions)
+            }
+            onAgentPermissionsConsumed()
+        }
     }
-    if (savedSignInsOpen) {
-        SavedSignInsPage(
-            login = githubLogin,
-            onBack = { savedSignInsOpen = false },
-            onSignOut = {
-                tokenStore.clear()
-                githubToken = null
-                onGitHubChanged()
-                savedSignInsOpen = false
-            },
-        )
-        return
+
+    BackHandler(enabled = pages.isNotEmpty || detailOpen) {
+        if (pages.isNotEmpty) {
+            val page = pages.pop()
+            BackLog.press("settings", "popped $page")
+        } else {
+            detailOpen = false
+            BackLog.press("settings", "closed category")
+        }
     }
 
     val allSections = sections(live, githubLogin, settings, templateTab, loaded = liveLoaded)
@@ -377,31 +229,31 @@ fun SettingsScreen(
     fun handleAction(action: SettingsAction) {
         when (action) {
             SettingsAction.CLEAR_CACHES -> confirmClearCaches = true
-            SettingsAction.DOWNLOAD_TOOLCHAIN -> setupOpen = true
+            SettingsAction.DOWNLOAD_TOOLCHAIN -> pages.push(SettingsDestination.BuildToolsSetup)
             SettingsAction.SETUP_GUIDE -> onOpenSetupGuide()
-            SettingsAction.CONNECT_GITHUB -> signInOpen = true
+            SettingsAction.CONNECT_GITHUB -> pages.push(SettingsDestination.GitHubSignIn)
             SettingsAction.DISCONNECT_GITHUB -> confirmSignOut = true
-            SettingsAction.SDK_MANAGER -> sdkOpen = true
-            SettingsAction.SHELL_TOOLS -> shellToolsOpen = true
-            SettingsAction.OPTIONAL_PACKS -> optionalPacksOpen = true
-            SettingsAction.FULL_GRADLE -> gradleToolsOpen = true
-            SettingsAction.NATIVE_TOOLS -> nativeToolsOpen = true
-            SettingsAction.SIGNING_KEYS -> signingOpen = true
-            SettingsAction.CREDENTIALS -> credentialsOpen = true
-            SettingsAction.AGENT_PERMISSIONS -> agentPermissionsOpen = true
-            SettingsAction.LICENSES -> infoPage = "licenses"
-            SettingsAction.PRIVACY -> infoPage = "privacy"
-            SettingsAction.AI_SETTINGS -> aiOpen = true
-            SettingsAction.STORAGE_PROJECTS -> storageProjectsOpen = true
+            SettingsAction.SDK_MANAGER -> pages.push(SettingsDestination.SdkManager)
+            SettingsAction.SHELL_TOOLS -> pages.push(SettingsDestination.ShellTools)
+            SettingsAction.OPTIONAL_PACKS -> pages.push(SettingsDestination.OptionalPacks)
+            SettingsAction.FULL_GRADLE -> pages.push(SettingsDestination.GradleTools)
+            SettingsAction.NATIVE_TOOLS -> pages.push(SettingsDestination.NativeTools)
+            SettingsAction.SIGNING_KEYS -> pages.push(SettingsDestination.SigningKeys)
+            SettingsAction.CREDENTIALS -> pages.push(SettingsDestination.Credentials)
+            SettingsAction.AGENT_PERMISSIONS -> pages.push(SettingsDestination.AgentPermissions)
+            SettingsAction.LICENSES -> pages.push(SettingsDestination.Info("licenses"))
+            SettingsAction.PRIVACY -> pages.push(SettingsDestination.Info("privacy"))
+            SettingsAction.AI_SETTINGS -> pages.push(SettingsDestination.OpenCodeAi)
+            SettingsAction.STORAGE_PROJECTS -> pages.push(SettingsDestination.StorageProjects)
             SettingsAction.BIOMETRIC_LOCK -> comingSoon = "Biometric lock"
             SettingsAction.EDIT_GIT_NAME -> editingString = StringSetting.GIT_NAME
             SettingsAction.EDIT_GIT_EMAIL -> editingString = StringSetting.GIT_EMAIL
             SettingsAction.EDIT_GIT_DEFAULT_BRANCH ->
                 editingString = StringSetting.GIT_DEFAULT_BRANCH
             SettingsAction.DELETE_BUILD_TOOLS -> confirmDeleteTools = true
-            SettingsAction.SAVED_COMMANDS -> savedCommandsOpen = true
-            SettingsAction.SAVED_SIGN_INS -> savedSignInsOpen = true
-            SettingsAction.AI_PROVIDER_KEY -> providerKeyOpen = true
+            SettingsAction.SAVED_COMMANDS -> pages.push(SettingsDestination.SavedCommands)
+            SettingsAction.SAVED_SIGN_INS -> pages.push(SettingsDestination.SavedSignIns)
+            SettingsAction.AI_PROVIDER_KEY -> pages.push(SettingsDestination.ProviderKey)
             SettingsAction.UPDATE_RUNTIME -> {
                 if (updatingRuntime) return
                 updatingRuntime = true
@@ -420,14 +272,13 @@ fun SettingsScreen(
                 }
             }
             SettingsAction.SOURCE_CODE -> openUrl(context, "https://github.com/closecode")
-            SettingsAction.PROJECT_LOCATION -> infoPage = "location"
-            SettingsAction.STORAGE_INSPECT_PROJECTS -> storageProjectsOpen = true
-            SettingsAction.STORAGE_INSPECT_BUILD_TOOLS -> gradleToolsOpen = true
-            SettingsAction.STORAGE_INSPECT_SHELL_TOOLS -> shellToolsOpen = true
+            SettingsAction.PROJECT_LOCATION -> pages.push(SettingsDestination.Info("location"))
+            SettingsAction.STORAGE_INSPECT_PROJECTS -> pages.push(SettingsDestination.StorageProjects)
+            SettingsAction.STORAGE_INSPECT_BUILD_TOOLS -> pages.push(SettingsDestination.GradleTools)
+            SettingsAction.STORAGE_INSPECT_SHELL_TOOLS -> pages.push(SettingsDestination.ShellTools)
         }
     }
 
-    BackHandler(enabled = detailOpen) { detailOpen = false }
     val selectedTitle = when (activeId) {
         "general" -> "General"
         "editor" -> "Editor"
@@ -465,7 +316,105 @@ fun SettingsScreen(
     val section = allSections.firstOrNull { it.id == activeId }
     val c = LocalCcColors.current
     Box(Modifier.fillMaxSize().background(c.panel)) {
-        if (!detailOpen) {
+        val page = pages.current
+        if (page != null) {
+            when (page) {
+                SettingsDestination.Developer -> DeveloperPage(onBack = { pages.pop() })
+                SettingsDestination.SdkManager -> SdkManagerPage(
+                    onBack = { pages.pop() },
+                    // The existing licence page; the acceptance itself is never taken back.
+                    onShowLicences = { pages.push(SettingsDestination.Info("licenses")) },
+                )
+                SettingsDestination.SigningKeys -> SigningKeysPage(onBack = { pages.pop() })
+                SettingsDestination.Credentials -> CredentialsPage(onBack = { pages.pop() })
+                SettingsDestination.AgentPermissions ->
+                    AgentPermissionsPage(onBack = { pages.pop() })
+                SettingsDestination.OpenCodeAi -> SettingsInfoPage(
+                    title = "OpenCode AI",
+                    body = "OpenCode runs on this phone for the open project.\n\n" +
+                        "This screen only sets up the runtime, the provider key and updates. " +
+                        "Chat lives in the OpenCode tool, not in the editor.",
+                    onBack = { pages.pop() },
+                )
+                SettingsDestination.StorageProjects ->
+                    StorageProjectsPage(onBack = { pages.pop() })
+                SettingsDestination.SavedCommands -> SavedCommandsPage(
+                    store = kv,
+                    onBack = { pages.pop(); refreshKey++ },
+                )
+                SettingsDestination.ProviderKey -> ProviderKeyPage(
+                    keySet = live.providerKeySet,
+                    authCommand = authCommand,
+                    onBack = { pages.pop() },
+                )
+                SettingsDestination.BuildToolsSetup -> ToolchainSetupScreen(
+                    store = toolchainStore,
+                    onClose = {
+                        pages.pop()
+                        refreshKey++
+                    },
+                )
+                SettingsDestination.ShellTools -> ShellToolsPage(
+                    onBack = { pages.pop(); refreshKey++ },
+                    onChanged = { refreshKey++ },
+                )
+                SettingsDestination.OptionalPacks -> OptionalPacksPage(
+                    onBack = { pages.pop(); refreshKey++ },
+                    onChanged = { refreshKey++ },
+                )
+                SettingsDestination.GradleTools -> GradleToolsPage(
+                    onBack = { pages.pop(); refreshKey++ },
+                    onOpenSdk = { pages.push(SettingsDestination.SdkManager) },
+                    onChanged = { refreshKey++ },
+                )
+                SettingsDestination.NativeTools -> NativeToolsPage(
+                    onBack = { pages.pop(); refreshKey++ },
+                    onOpenGradle = {
+                        pages.pop()
+                        pages.push(SettingsDestination.GradleTools)
+                    },
+                    onChanged = { refreshKey++ },
+                )
+                SettingsDestination.GitHubSignIn -> GitHubSignIn(
+                    onSignedIn = { token ->
+                        val stored = tokenStore.write(token)
+                        githubToken = token
+                        pages.pop()
+                        onGitHubChanged()
+                        if (!stored) {
+                            android.widget.Toast.makeText(
+                                context,
+                                "Signed in for this session only: this phone cannot store " +
+                                    "the token securely.",
+                                android.widget.Toast.LENGTH_LONG,
+                            ).show()
+                        }
+                    },
+                    onDismiss = { pages.pop() },
+                )
+                SettingsDestination.SavedSignIns -> SavedSignInsPage(
+                    login = githubLogin,
+                    onBack = { pages.pop() },
+                    onSignOut = {
+                        tokenStore.clear()
+                        githubToken = null
+                        onGitHubChanged()
+                        pages.pop()
+                    },
+                )
+                is SettingsDestination.Info -> when (page.page) {
+                    "privacy" -> SettingsInfoPage("Privacy", PrivacyText) { pages.pop() }
+                    "licenses" ->
+                        SettingsInfoPage("Open source licenses", LicensesText) { pages.pop() }
+                    "location" -> SettingsInfoPage(
+                        "Project location",
+                        "Projects are stored at:\n\n${live.projectRoot}\n\n" +
+                            "Changing the folder is not available in this build.",
+                    ) { pages.pop() }
+                    else -> SettingsInfoPage(page.page, "") { pages.pop() }
+                }
+            }
+        } else if (!detailOpen) {
             SettingsPanel(
                 appName = "CloseCode",
                 versionLine = BuildInfo.label,

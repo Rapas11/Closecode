@@ -99,6 +99,8 @@ class OpenCodeConfigTest {
             "closecode launch*",
             "closecode run*",
             "closecode ui*",
+            "closecode input*",
+            "closecode screenshot*",
             "closecode test-ui*",
         )) {
             assertTrue(
@@ -106,6 +108,9 @@ class OpenCodeConfigTest {
                 OpenCodeAiConfig.hasRule(json, "shell", command, OpenCodeAiConfig.ASK),
             )
         }
+        assertTrue(
+            OpenCodeAiConfig.hasRule(json, "shell", "closecode apps list*", OpenCodeAiConfig.ALLOW),
+        )
         assertFalse(
             OpenCodeAiConfig.hasRule(json, "shell", "closecode run*", OpenCodeAiConfig.ALLOW),
         )
@@ -221,6 +226,14 @@ class OpenCodeConfigTest {
             "closecode_launch",
             "closecode_ui_dump",
             "closecode_ui_assert",
+            "closecode_ui_tap",
+            "closecode_ui_back",
+            "closecode_ui_swipe",
+            "closecode_ui_type",
+            "closecode_ui_scroll",
+            "closecode_ui_wait",
+            "closecode_screenshot",
+            "closecode_apps_launch",
         )) {
             assertTrue(
                 "should ask before [$action]",

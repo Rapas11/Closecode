@@ -252,7 +252,11 @@ class GitService(private val root: File) {
             val id = if (walk.next()) walk.getObjectId(0) else null
             walk.close()
             if (id == null || id == org.eclipse.jgit.lib.ObjectId.zeroId()) return@runCatching null
-            repo.newObjectReader().use { it.open(id).bytes }
+            repo.newObjectReader().use { reader ->
+                val loader = reader.open(id)
+                if (loader.size > GIT_PREVIEW_MAX_BYTES) throw PreviewTooLargeException()
+                loader.bytes
+            }
         }
     }
 
@@ -387,7 +391,13 @@ class GitService(private val root: File) {
                         if (objectId == null || objectId == org.eclipse.jgit.lib.ObjectId.zeroId()) {
                             return null
                         }
-                        return repo.newObjectReader().use { it.open(objectId).bytes }
+                        return repo.newObjectReader().use { reader ->
+                            val loader = reader.open(objectId)
+                            if (loader.size > GIT_PREVIEW_MAX_BYTES) {
+                                throw PreviewTooLargeException()
+                            }
+                            loader.bytes
+                        }
                     }
                     bytesAt(parent?.tree) to bytesAt(commit.tree)
                 }
@@ -702,6 +712,17 @@ class GitService(private val root: File) {
         }
     }
 }
+
+/** A preview would need more memory than the phone should give one screen. */
+internal class PreviewTooLargeException :
+    IllegalStateException("The file is too large to preview.")
+
+/**
+ * The largest blob the diff viewer reads. The phone has to hold both sides as bytes, then
+ * as strings, then as line lists; letting a generated asset or a media file through is how
+ * the editor ran out of memory opening a single change.
+ */
+internal const val GIT_PREVIEW_MAX_BYTES = 1_500_000
 
 /** One aligned row of the diff. A missing side is an added or removed line. */
 internal data class DiffRow(val oldLine: String?, val newLine: String?)

@@ -1,6 +1,10 @@
 package com.closecode
 
+import android.content.pm.PackageManager
+import android.content.res.Configuration
+import android.os.Build
 import android.os.Bundle
+import android.util.Rational
 import androidx.activity.ComponentActivity
 import java.io.File
 import com.closecode.ui.project.headBranch
@@ -11,12 +15,17 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.key
 import androidx.compose.runtime.rememberCoroutineScope
 import com.closecode.build.GradleUserProperties
 import com.closecode.build.PlatformStore
 import com.closecode.control.CloseCodeControl
+import com.closecode.device.control.AutomationTargets
+import com.closecode.overlay.OpenCodeFloatService
+import com.closecode.ui.ide.OpenCodeUi
+import com.closecode.ui.TargetAppPicker
 import com.closecode.debug.BuildInfo
 import com.closecode.debug.DebugLog
 import com.closecode.debug.DebugReport
@@ -88,6 +97,57 @@ class MainActivity : ComponentActivity() {
         if (intent.getStringExtra(ConsentNotifier.EXTRA_OPEN) == ConsentNotifier.OPEN_PERMISSIONS) {
             agentPermissionsRequested.value = true
         }
+        AutomationTargets.restore(applicationContext)
+        handleOpenCodeIntent(intent)
+    }
+
+    override fun onStart() {
+        super.onStart()
+        OpenCodeFloatService.stop(this)
+    }
+
+    override fun onStop() {
+        super.onStop()
+        if (OpenCodeUi.floating && !isInPictureInPictureMode) {
+            OpenCodeFloatService.start(this)
+        }
+    }
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        if (OpenCodeUi.visible && OpenCodeUi.floating) enterOpenCodePip(immediate = true)
+    }
+
+    override fun onPictureInPictureModeChanged(
+        isInPictureInPictureMode: Boolean,
+        newConfig: Configuration,
+    ) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        OpenCodeUi.inPip = isInPictureInPictureMode
+    }
+
+    fun enterOpenCodePip(immediate: Boolean = false): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return false
+        if (!packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)) return false
+        OpenCodeUi.visible = true
+        val params = android.app.PictureInPictureParams.Builder()
+            .setAspectRatio(Rational(9, 16))
+            .build()
+        val enter = Runnable {
+            if (!isFinishing && !isDestroyed) {
+                runCatching { enterPictureInPictureMode(params) }
+            }
+        }
+        if (immediate) enter.run() else window.decorView.postDelayed(enter, 350)
+        return true
+    }
+
+    private fun handleOpenCodeIntent(intent: android.content.Intent?) {
+        if (intent?.getBooleanExtra(EXTRA_OPEN_OPEN_CODE, false) != true) return
+        OpenCodeUi.visible = true
+        if (intent.getBooleanExtra(EXTRA_ENTER_OPEN_CODE_PIP, false)) {
+            enterOpenCodePip()
+        }
     }
 
     // Keyboard visibility from the window height, registered while attached: the visible frame
@@ -129,6 +189,8 @@ class MainActivity : ComponentActivity() {
         if (intent?.getStringExtra(ConsentNotifier.EXTRA_OPEN) == ConsentNotifier.OPEN_PERMISSIONS) {
             agentPermissionsRequested.value = true
         }
+        AutomationTargets.restore(applicationContext)
+        handleOpenCodeIntent(intent)
         // A crash leaves its report in a file; the next launch offers it up for copying or
         // sharing instead of swallowing it. There is no logcat on a phone, so this dialog is
         // the whole report.
@@ -280,6 +342,20 @@ class MainActivity : ComponentActivity() {
                     if (backStack?.destination?.route != "ide") nav.navigate("ide")
                 }
 
+                // Opening is what makes a project recent. Update the row before leaving Home so
+                // its "2 days ago" fallback becomes "today" immediately, then persist the same
+                // timestamp off the main thread.
+                fun openRecord(record: ProjectRecord) {
+                    val now = System.currentTimeMillis()
+                    val opened = record.copy(lastOpened = now)
+                    recentProjects = (listOf(opened) + recentProjects.filterNot { it.id == opened.id })
+                        .sortedByDescending { it.lastOpened }
+                    openEncoded(encodeRecord(opened))
+                    scope.launch(Dispatchers.IO) {
+                        runCatching { repository.touch(record.slug, now) }
+                    }
+                }
+
                 CompositionLocalProvider(
                     LocalSettings provides settings,
                     LocalAnimationsEnabled provides settings.animations,
@@ -369,8 +445,8 @@ class MainActivity : ComponentActivity() {
                                 },
                                 // A clone already owns its directory and its record, so it carries
                                 // its own slug rather than deriving one from the name.
-                                onProjectCloned = { record -> openEncoded(encodeRecord(record)) },
-                                onOpenProject = { record -> openEncoded(encodeRecord(record)) },
+                                onProjectCloned = { record -> openRecord(record) },
+                                onOpenProject = { record -> openRecord(record) },
                             )
                         }
 
@@ -394,7 +470,7 @@ class MainActivity : ComponentActivity() {
                         composable("recent") {
                             RecentProjectsRoute(
                                 repository = repository,
-                                onOpen = { record -> openEncoded(encodeRecord(record)) },
+                                onOpen = { record -> openRecord(record) },
                                 onBack = { nav.popBackStack() },
                             )
                         }
@@ -454,7 +530,7 @@ class MainActivity : ComponentActivity() {
                                         // name — and it lands here, in the IDE, without the hero
                                         // screen in between.
                                         onProjectCloned = { record ->
-                                            encoded = encodeRecord(record)
+                                            openRecord(record)
                                         },
                                         onToggleTheme = {
                                             val next = when (settings.theme) {
@@ -468,7 +544,7 @@ class MainActivity : ComponentActivity() {
                                         },
                                         projectRecords = recentProjects,
                                         onOpenProject = { record ->
-                                            encoded = encodeRecord(record)
+                                            openRecord(record)
                                         },
                                         onNewProject = {
                                             nav.navigate("hero") {
@@ -480,6 +556,7 @@ class MainActivity : ComponentActivity() {
                             }
                         }
                     }
+                    TargetPickerHost()
                     if (com.closecode.device.AutomationStatus.active) {
                         Row(
                             modifier = Modifier
@@ -507,7 +584,12 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-        private fun encodeRecord(record: ProjectRecord): String = ProjectCodec.encode(
+    companion object {
+        const val EXTRA_OPEN_OPEN_CODE = "closecode.open_opencode"
+        const val EXTRA_ENTER_OPEN_CODE_PIP = "closecode.open_opencode_pip"
+    }
+
+    private fun encodeRecord(record: ProjectRecord): String = ProjectCodec.encode(
         Project(
             name = record.name,
             selection = SelectedTemplate(record.tab, record.templateIndex),
@@ -518,6 +600,26 @@ class MainActivity : ComponentActivity() {
             slug = record.slug,
             id = record.id,
         )
+    )
+}
+
+@Composable
+private fun TargetPickerHost() {
+    val context = LocalContext.current
+    val request by AutomationTargets.request.collectAsState()
+    val current = request ?: return
+    TargetAppPicker(
+        projectName = current.projectName,
+        suggestedPackage = current.suggestedPackage,
+        onDismiss = { AutomationTargets.dismiss(context, current.projectId) },
+        onSelected = { app ->
+            AutomationTargets.select(
+                context,
+                current.projectId,
+                current.suggestedPackage,
+                app.packageName,
+            )
+        },
     )
 }
 

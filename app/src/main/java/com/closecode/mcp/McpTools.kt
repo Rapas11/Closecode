@@ -83,10 +83,72 @@ object McpTools {
         ),
         Tool(
             "ui_assert",
-            "Assert that a UI node exists. Put text, id or desc selectors in args. Always ask " +
-                "the user first.",
+            "Assert that a UI node exists. Put --text, --id or --desc selectors in args. " +
+                "Always ask the user first.",
             "ui",
             listOf("assert"),
+        ),
+        Tool(
+            "ui_tap",
+            "Tap a visible node. Put --text, --id or --desc selectors in args, or --x X --y Y. " +
+                "Works with the project app and opens it when needed. Always ask the user first.",
+            "ui",
+            listOf("tap"),
+        ),
+        Tool(
+            "ui_back",
+            "Press Back, Home, Recents or Notifications. Put back|home|recents|notifications " +
+                "in args. Always ask the user first.",
+            "input",
+            listOf("key"),
+        ),
+        Tool(
+            "ui_swipe",
+            "Swipe across the screen. Put X1 Y1 X2 Y2 and an optional duration in milliseconds " +
+                "in args. Always ask the user first.",
+            "ui",
+            listOf("swipe"),
+        ),
+        Tool(
+            "ui_type",
+            "Type into the focused text field. Put --text and the text in args. Always ask " +
+                "the user first.",
+            "ui",
+            listOf("type"),
+        ),
+        Tool(
+            "ui_scroll",
+            "Scroll a screen or a node. Put up|down|left|right in args, then optional " +
+                "--text/--id/--desc selectors. Always ask the user first.",
+            "ui",
+            listOf("scroll"),
+        ),
+        Tool(
+            "ui_wait",
+            "Wait for a node to appear or disappear. Put --text/--id/--desc and optional " +
+                "--timeout/--gone in args. Always ask the user first.",
+            "ui",
+            listOf("wait"),
+        ),
+        Tool(
+            "screenshot",
+            "Capture the screen to a private file for ten minutes. No path argument is needed. " +
+                "Always ask the user first.",
+            "screenshot",
+        ),
+        Tool("apps_list", "List installed apps. Read-only.", "apps", listOf("list")),
+        Tool(
+            "apps_info",
+            "Show one installed app's package, version and foreground state. Put the package " +
+                "in args. Read-only.",
+            "apps",
+            listOf("info"),
+        ),
+        Tool(
+            "apps_launch",
+            "Launch an installed app by package. Always ask the user first.",
+            "apps",
+            listOf("launch"),
         ),
         Tool("logcat", "Read the app's own filtered log. Read-only.", "logcat"),
         Tool("jobs_list", "List background jobs. Read-only.", "jobs", listOf("list")),

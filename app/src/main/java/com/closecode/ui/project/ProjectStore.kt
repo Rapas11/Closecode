@@ -87,13 +87,8 @@ class ProjectStore(context: Context) {
         }
     }
 
-    fun readTree(slug: String, showGenerated: Boolean = false): List<ProjectFile> {
-        val root = projectDir(slug)
-        if (!root.isDirectory) return emptyList()
-        val out = mutableListOf<ProjectFile>()
-        walk(root, into = out, showGenerated = showGenerated)
-        return out
-    }
+    fun readTree(slug: String, showGenerated: Boolean = false): List<ProjectFile> =
+        treeOf(projectDir(slug), showGenerated)
 
     /**
      * The record for a path that was just created. Creating a file used to be followed by a second
@@ -169,26 +164,6 @@ class ProjectStore(context: Context) {
         return targetFile to target
     }
 
-    private fun walk(
-        dir: File,
-        into: MutableList<ProjectFile>,
-        prefix: String = "",
-        showGenerated: Boolean = false,
-    ) {
-        val children = dir.listFiles()?.sortedWith(
-            compareByDescending<File> { it.isDirectory }.thenBy { it.name.lowercase() }
-        ) ?: return
-
-        for (child in children) {
-            val relative = if (prefix.isEmpty()) child.name else "$prefix/${child.name}"
-            if (GeneratedPaths.isExplorerHidden(relative, child.isDirectory, showGenerated)) {
-                continue
-            }
-            into.add(projectEntry(relative, child.isDirectory))
-            if (child.isDirectory) walk(child, into, relative, showGenerated)
-        }
-    }
-
     fun deleteProject(slug: String): Boolean {
         val dir = projectDir(slug)
         if (!dir.isDirectory) return false
@@ -198,6 +173,41 @@ class ProjectStore(context: Context) {
 
     companion object {
         const val METADATA = ".closecode.json"
+    }
+}
+
+/**
+ * Walks [root] into the drawer's flat, ordered list: folders before files at every level, then
+ * case-insensitive name. Reading [File.isDirectory] once per child and reusing it for the sort,
+ * the visibility check and the recursion removes the extra stat calls a large project used to
+ * repeat inside the comparator.
+ */
+internal fun treeOf(root: File, showGenerated: Boolean = false): List<ProjectFile> {
+    if (!root.isDirectory) return emptyList()
+    val out = mutableListOf<ProjectFile>()
+    walkTree(root, into = out, prefix = "", showGenerated = showGenerated)
+    return out
+}
+
+private fun walkTree(
+    dir: File,
+    into: MutableList<ProjectFile>,
+    prefix: String,
+    showGenerated: Boolean,
+) {
+    val children = dir.listFiles()
+        ?.map { it to it.isDirectory }
+        ?.sortedWith(
+            compareByDescending<Pair<File, Boolean>> { it.second }
+                .thenBy { it.first.name.lowercase() },
+        )
+        ?: return
+
+    for ((child, isFolder) in children) {
+        val relative = if (prefix.isEmpty()) child.name else "$prefix/${child.name}"
+        if (GeneratedPaths.isExplorerHidden(relative, isFolder, showGenerated)) continue
+        into.add(projectEntry(relative, isFolder))
+        if (isFolder) walkTree(child, into, relative, showGenerated)
     }
 }
 

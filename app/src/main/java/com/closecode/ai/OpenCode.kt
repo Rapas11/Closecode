@@ -319,19 +319,24 @@ object OpenCode {
                 error = null,
                 downloading = false,
                 downloadPercent = 0,
+                downloadLabel = null,
             )
         }
 
         // Step one: the program itself, and the libraries it is linked against. The first start
         // downloads both; later starts find them on the phone and skip the whole thing.
         val binary = try {
-            update { it.copy(downloading = true, downloadPercent = 0) }
+            update { it.copy(downloading = true, downloadPercent = 0, downloadLabel = null) }
             val installed = withContext(Dispatchers.IO) {
-                OpenCodeBinary.ensure(context, abis) { percent ->
+                OpenCodeBinary.ensure(
+                    context,
+                    abis,
+                    onStage = { label -> update { it.copy(downloadLabel = label) } },
+                ) { percent ->
                     update { it.copy(downloadPercent = percent) }
                 }
             }
-            update { it.copy(downloading = false, downloadPercent = 0) }
+            update { it.copy(downloading = false, downloadPercent = 0, downloadLabel = null) }
             if (installed.changed) {
                 val cleared = clearModelCache(context)
                 log(
@@ -342,13 +347,17 @@ object OpenCode {
                 log("OpenCode ${OpenCodeDefaults.VERSION} is ready")
             }
 
-            update { it.copy(downloading = true, downloadPercent = 0) }
+            update { it.copy(downloading = true, downloadPercent = 0, downloadLabel = null) }
             withContext(Dispatchers.IO) {
-                OpenCodeRuntime.ensure(context, arch) { percent ->
+                OpenCodeRuntime.ensure(
+                    context,
+                    arch,
+                    onStage = { label -> update { it.copy(downloadLabel = label) } },
+                ) { percent ->
                     update { it.copy(downloadPercent = percent) }
                 }
             }
-            update { it.copy(downloading = false) }
+            update { it.copy(downloading = false, downloadLabel = null) }
             log("Runtime: musl, libstdc++ and libgcc from Alpine ${OpenCodeRuntime.ALPINE} ($arch)")
             installed.binary
         } catch (error: Throwable) {
@@ -359,6 +368,7 @@ object OpenCode {
                 it.copy(
                     phase = OpenCodePhase.Failed,
                     downloading = false,
+                    downloadLabel = null,
                     error = message,
                 )
             }
@@ -468,11 +478,11 @@ object OpenCode {
                     // period is.
                     var silentSinceMs: Long? = null
                     while (currentCoroutineContext().isActive) {
-                        delay(1_000)
                         if (process?.isAlive != true) break
                         val now = SystemClock.elapsedRealtime()
                         if (probe(port, basicAuth) != null) {
                             silentSinceMs = null
+                            delay(3_000)
                         } else {
                             val since = silentSinceMs ?: now.also { silentSinceMs = it }
                             if (serverNeedsRestart(processAlive = true, silentForMs = now - since)) {
@@ -482,6 +492,7 @@ object OpenCode {
                                 )
                                 break
                             }
+                            delay(1_000)
                         }
                     }
                     if (!currentCoroutineContext().isActive) return

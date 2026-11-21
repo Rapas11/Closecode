@@ -124,6 +124,7 @@ fun OnboardingScreen(onDone: () -> Unit) {
     var buildSkipped by remember { mutableStateOf(false) }
     val buildBusy = buildState is ToolchainState.Downloading ||
         buildState is ToolchainState.Verifying ||
+        buildState is ToolchainState.Unpacking ||
         buildState is ToolchainState.Checking
     val setupBusy = buildBusy || shellBusy || aiBusy
 
@@ -295,6 +296,7 @@ fun OnboardingScreen(onDone: () -> Unit) {
                     ToolchainState.WaitingForWifi -> "Waiting for Wi-Fi"
                     is ToolchainState.Failed -> "Needs attention"
                     is ToolchainState.Verifying, ToolchainState.Checking -> "Checking files"
+                    is ToolchainState.Unpacking -> "Unpacking ${state.label}"
                     ToolchainState.Ready -> "Ready"
                     ToolchainState.NotStarted -> if (buildReady) "Ready" else "Not installed"
                 },
@@ -368,6 +370,14 @@ fun OnboardingScreen(onDone: () -> Unit) {
                     is ToolchainState.Verifying, ToolchainState.Checking -> {
                         Text(
                             text = "Checking the files already on the phone…",
+                            color = c.textMuted,
+                            fontSize = 12.sp,
+                            fontFamily = Sans,
+                        )
+                    }
+                    is ToolchainState.Unpacking -> {
+                        Text(
+                            text = "Unpacking ${state.label}…",
                             color = c.textMuted,
                             fontSize = 12.sp,
                             fontFamily = Sans,
@@ -726,6 +736,7 @@ private fun FocusPanel(
             is ToolchainState.Downloading -> "Downloading build tools"
             ToolchainState.WaitingForWifi -> "Waiting for Wi-Fi"
             is ToolchainState.Verifying, ToolchainState.Checking -> "Checking files"
+            is ToolchainState.Unpacking -> "Unpacking ${buildState.label}"
             else -> "Preparing build tools"
         }
         2 -> shellProgress?.message ?: "Installing shell tools"

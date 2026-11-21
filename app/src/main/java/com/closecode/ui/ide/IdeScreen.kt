@@ -244,8 +244,11 @@ internal fun IdeScreen(
     var gitRevision by remember { mutableIntStateOf(0) }
     // State, not a `remember { repository.tree(slug) }`: a tree walk is a recursive directory read,
     // and running it inside `remember` blocked composition on the disk. It is filled in below by an
-    // effect that does the walk on Dispatchers.IO, so the first frame simply shows an empty drawer.
+    // effect that does the walk on Dispatchers.IO, so the first frame shows a loading drawer.
     var diskTree by remember(slug) { mutableStateOf(emptyList<ProjectFile>()) }
+    // True only until the first walk for this project lands. The drawer must not call an empty
+    // tree "This folder is empty" while that walk is still reading a large project.
+    var treeLoading by remember(slug) { mutableStateOf(true) }
     // The row the drawer is pointed at: a folder, or the file being read. Keyed by path, because
     // the highlight, the parent a new file lands in and "which one is open" are three questions
     // about the same row, and two files called MainActivity.kt are not the same row.
@@ -451,7 +454,16 @@ internal fun IdeScreen(
     var historyOpen by remember { mutableStateOf(false) }
     // OpenCode's own web page, opened from the AI tab's Running card. It covers the screen,
     // like the clone route: it is a browser, not a panel inside the drawer.
-    var openCodeChat by remember { mutableStateOf(false) }
+    var openCodeChat by remember { mutableStateOf(OpenCodeUi.visible) }
+    // MainActivity can change this from a notification or the floating bubble. Keep the local
+    // page state and the shared state in step without making the page itself global state.
+    LaunchedEffect(openCodeChat) { OpenCodeUi.visible = openCodeChat }
+    LaunchedEffect(OpenCodeUi.visible) {
+        if (openCodeChat != OpenCodeUi.visible) openCodeChat = OpenCodeUi.visible
+    }
+    DisposableEffect(Unit) {
+        onDispose { OpenCodeUi.visible = false }
+    }
     var commitOpen by remember { mutableStateOf<String?>(null) }
     // The full build log over everything, for the same reason: errors want the whole screen.
     var buildLogOpen by remember { mutableStateOf(false) }
@@ -1002,8 +1014,12 @@ internal fun IdeScreen(
     // instead of the placeholder snippet. The walk and the reads run off the main thread; the state
     // they feed is written back on it, because `withContext` returns here.
     LaunchedEffect(slug, treeVersion, showGenerated) {
-        val files = withContext(Dispatchers.IO) { repository.tree(slug, showGenerated) }
+        if (diskTree.isEmpty()) treeLoading = true
+        val files = withContext(Dispatchers.IO) {
+            runCatching { repository.tree(slug, showGenerated) }.getOrDefault(emptyList())
+        }
         diskTree = files
+        treeLoading = false
         if (treeVersion != 0) return@LaunchedEffect
         // Reopening restores the last session when it still matches the tree; otherwise the
         // first three files open as before. Paths that no longer exist are dropped silently;
@@ -2492,6 +2508,7 @@ internal fun IdeScreen(
                     onRun = ::openRunSheet,
                     slug = slug,
                     tree = diskTree,
+                    treeLoading = treeLoading,
                     activePath = activeFile?.path,
                     revealPath = selectedPath,
                     collapsed = collapsedFolders,
@@ -2640,6 +2657,7 @@ internal fun IdeScreen(
                     // code is always one `<>` tap away.
                     IdePathBar(
                         filePath = activeFile?.path ?: active,
+                        loading = treeLoading,
                         canUndo = canUndo,
                         canRedo = canRedo,
                         onUndo = { undoRequest++ },
@@ -3704,6 +3722,36 @@ internal fun IdeScreen(
                     openCodeChat = false
                     authenticateOpenCode()
                 },
+                onChooseTarget = {
+                    val record = repository.find(slug)
+                    if (record != null) {
+                        com.closecode.device.control.AutomationTargets.showPicker(
+                            context,
+                            projectId,
+                            projectName,
+                            repository.packageOf(record),
+                        )
+                    }
+                },
+                floating = OpenCodeUi.floating,
+                onFloat = {
+                    OpenCodeUi.floating = true
+                    openCodeChat = false
+                },
+                onStopFloat = { OpenCodeUi.floating = false },
+            )
+        }
+
+        if (OpenCodeUi.floating && !openCodeChat) {
+            OpenCodeFloatingBubble(
+                onOpen = { openCodeChat = true },
+                onLive = {
+                    (context as? com.closecode.MainActivity)?.enterOpenCodePip()
+                },
+                onClose = {
+                    OpenCodeUi.floating = false
+                    OpenCodeUi.visible = false
+                },
             )
         }
 
@@ -4374,6 +4422,7 @@ internal fun retainTabs(
 @Composable
 private fun IdePathBar(
     filePath: String,
+    loading: Boolean = false,
     canUndo: Boolean,
     canRedo: Boolean,
     onUndo: () -> Unit,
@@ -4381,7 +4430,11 @@ private fun IdePathBar(
     onRun: () -> Unit,
 ) {
     val cc = com.closecode.ui.theme.LocalCcColors.current
-    val fileName = filePath.substringAfterLast('/').ifBlank { "No file open" }
+    val fileName = if (filePath.isBlank() && loading) {
+        "Loading project…"
+    } else {
+        filePath.substringAfterLast('/').ifBlank { "No file open" }
+    }
     Column(Modifier.fillMaxWidth().background(cc.content)) {
         Row(
             Modifier
@@ -4478,6 +4531,9 @@ private fun IdeExplorer(
     onRun: () -> Unit,
     slug: String,
     tree: List<ProjectFile>,
+    // First walk for this project has not landed yet. An empty [tree] here means "still
+    // reading", not "the project has no files".
+    treeLoading: Boolean = false,
     // Highlighted row: the file being read, looked up by path. Two files that share a name are
     // not the same row, so the name alone can never say which one is on screen.
     activePath: String?,
@@ -4752,14 +4808,14 @@ private fun IdeExplorer(
             LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
                 if (rows.isEmpty()) {
                     item(key = "empty") {
-                        if (q.isNotEmpty()) {
-                            com.closecode.ui.components.EmptyState(
+                        when {
+                            treeLoading -> com.closecode.ui.components.LoadingList(6)
+                            q.isNotEmpty() -> com.closecode.ui.components.EmptyState(
                                 icon = "search",
                                 title = "No files match",
                                 subtitle = "Try another name.",
                             )
-                        } else {
-                            com.closecode.ui.components.EmptyState(
+                            else -> com.closecode.ui.components.EmptyState(
                                 icon = "folder",
                                 title = "This folder is empty",
                                 subtitle = "Create a file or a folder.",
@@ -4829,6 +4885,7 @@ private fun IdeExplorer(
                 projectName = projectName,
                 projectRoot = projectRoot,
                 revision = gitRevision,
+                active = tab == SourceControlTab,
                 onCloneRequest = onCloneRequest,
                 tokenEpoch = githubTokenEpoch,
                 onDiff = onDiff,
@@ -6161,46 +6218,46 @@ formatRequest: Int = 0,
         lastHeightSeen = height
         lastImeSeen = ime
         if (!opened && !resizedOpen) return@LaunchedEffect
-                if (codeScroll.isScrollInProgress) {
-                    ScrollLog.record(
-                        "v",
-                        codeScroll.value,
-                        codeScroll.value,
-                        "keyboard-settle-skipped-dragging",
-                    )
-                    return@LaunchedEffect
-                }
-                val viewTop = codeScroll.value.toFloat()
-                val viewBottom = viewTop + height.toFloat()
-                val rowTop = rowTopPx(caretLine, lineHeightPx, topPaddingPx)
-                val rowBottom = rowTop + lineHeightPx
-                val maxScroll = (contentHeightPx - height.toFloat()).coerceAtLeast(0f)
-                val rowHeightPx = with(autoDensity) { EditorKeyRowHeight.toPx() }
-                fun forensics(scrolled: Boolean) =
-                    "keyboard-settle cursorBottom=${rowBottom.toInt()} " +
-                        "visibleBottom=${viewBottom.toInt()} kb=$imeBottomPxEditor " +
-                        "row=${if (showToolRow) rowHeightPx.toInt() else 0} scrolled=$scrolled"
-                val target = when {
-                    rowTop < viewTop -> (rowTop - lineHeightPx).coerceAtLeast(0f)
-                    rowBottom + lineHeightPx > viewBottom ->
-                        (rowBottom + lineHeightPx - height.toFloat()).coerceIn(0f, maxScroll)
-                    else -> {
-                        ScrollLog.record("v", codeScroll.value, codeScroll.value, forensics(false))
-                        return@LaunchedEffect
-                    }
-                }
-                val to = target.toInt().coerceAtLeast(0)
-                if (to == codeScroll.value) {
-                    ScrollLog.record("v", codeScroll.value, to, forensics(false))
-                    return@LaunchedEffect
-                }
-                selfScrolling = true
-                try {
-                    ScrollLog.record("v", codeScroll.value, to, forensics(true))
-                    codeScroll.animateScrollTo(to, animationSpec = scrollMotion)
-                } finally {
-                    selfScrolling = false
-                }
+        if (codeScroll.isScrollInProgress) {
+            ScrollLog.record(
+                "v",
+                codeScroll.value,
+                codeScroll.value,
+                "keyboard-settle-skipped-dragging",
+            )
+            return@LaunchedEffect
+        }
+        val viewTop = codeScroll.value.toFloat()
+        val viewBottom = viewTop + height.toFloat()
+        val rowTop = rowTopPx(caretLine, lineHeightPx, topPaddingPx)
+        val rowBottom = rowTop + lineHeightPx
+        val maxScroll = (contentHeightPx - height.toFloat()).coerceAtLeast(0f)
+        val rowHeightPx = with(autoDensity) { EditorKeyRowHeight.toPx() }
+        fun forensics(scrolled: Boolean) =
+            "keyboard-settle cursorBottom=${rowBottom.toInt()} " +
+                "visibleBottom=${viewBottom.toInt()} kb=$imeBottomPxEditor " +
+                "row=${if (showToolRow) rowHeightPx.toInt() else 0} scrolled=$scrolled"
+        val target = when {
+            rowTop < viewTop -> (rowTop - lineHeightPx).coerceAtLeast(0f)
+            rowBottom + lineHeightPx > viewBottom ->
+                (rowBottom + lineHeightPx - height.toFloat()).coerceIn(0f, maxScroll)
+            else -> {
+                ScrollLog.record("v", codeScroll.value, codeScroll.value, forensics(false))
+                return@LaunchedEffect
+            }
+        }
+        val to = target.toInt().coerceAtLeast(0)
+        if (to == codeScroll.value) {
+            ScrollLog.record("v", codeScroll.value, to, forensics(false))
+            return@LaunchedEffect
+        }
+        selfScrolling = true
+        try {
+            ScrollLog.record("v", codeScroll.value, to, forensics(true))
+            codeScroll.animateScrollTo(to, animationSpec = scrollMotion)
+        } finally {
+            selfScrolling = false
+        }
     }
 
 val applySuggestion: (Int) -> Unit = { index ->
