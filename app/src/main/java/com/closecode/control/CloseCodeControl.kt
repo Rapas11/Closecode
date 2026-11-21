@@ -25,9 +25,7 @@ import com.closecode.debug.BuildInfo
 import com.closecode.debug.DebugLog
 import com.closecode.device.CloseCodeAccessibilityService
 import com.closecode.device.DeviceTools
-import com.closecode.device.control.AutomationTargets
 import com.closecode.device.control.ConsentStore
-import com.closecode.device.control.TargetResolution
 import com.closecode.device.control.DeviceControl
 import com.closecode.device.control.UiScript
 import com.closecode.jobs.JobManager
@@ -206,7 +204,7 @@ object CloseCodeControl {
                 "logcat" -> send(output, logcat(context, request))
                 "export" -> send(output, export(context, request))
                 "screenshot" -> send(output, screenshot(context, request))
-                "input" -> send(output, input(context, request))
+                "input" -> send(output, DeviceTools.input(args(request)))
                 "ui" -> send(output, ui(context, request))
                 "apps" -> send(output, apps(context, request))
                 "test-ui" -> {
@@ -343,28 +341,12 @@ object CloseCodeControl {
     private fun ui(context: Context, request: JsonObject): JsonObject {
         val arguments = args(request)
         val packageIndex = arguments.indexOf("--package")
-        val explicitPackage = if (packageIndex >= 0) arguments.getOrNull(packageIndex + 1) else null
-        val project = resolveProject(context, string(request, "cwd"), string(request, "project"))
-        val target = project?.let { AutomationTargets.resolve(context, it) }
-        if (project != null) {
-            targetProblem(context, project, target)?.let { return it }
-            val selected = (target as TargetResolution.Ready).target.packageName
-            if (!explicitPackage.isNullOrBlank() && explicitPackage != selected) {
-                return CommandEnvelope.failed(
-                    "The selected app for ${project.name} is $selected, not $explicitPackage.",
-                    code = "target_mismatch",
-                    remedy = "Use the app selected for this project, or change it from OpenCode > Target app.",
-                ).apply {
-                    addProperty("expected", selected)
-                    addProperty("requested", explicitPackage)
-                }
+        val packageName = if (packageIndex >= 0) arguments.getOrNull(packageIndex + 1) else {
+            resolveProject(context, string(request, "cwd"), string(request, "project"))?.let {
+                ProjectRepository(context).packageOf(
+                    ProjectRepository(context).find(it.slug) ?: return@let null,
+                )
             }
-        }
-        val packageName = when {
-            target is TargetResolution.Ready -> target.target.packageName
-            !explicitPackage.isNullOrBlank() -> explicitPackage
-            project != null -> AutomationTargets.projectPackage(context, project)
-            else -> null
         }
         DeviceControl.checkUiConsent(context, packageName)?.let { return it }
         val cleaned = if (packageIndex >= 0) {
@@ -377,77 +359,7 @@ object CloseCodeControl {
 
     private fun testUi(context: Context, request: JsonObject): JsonObject {
         val project = resolveProject(context, string(request, "cwd"), string(request, "project"))
-        var packageName: String? = null
-        if (project != null) {
-            val target = AutomationTargets.resolve(context, project)
-            targetProblem(context, project, target)?.let { return it }
-            packageName = (target as TargetResolution.Ready).target.packageName
-        }
-        return UiScript.run(
-            context,
-            project?.directory,
-            args(request),
-            string(request, "cwd"),
-            defaultPackage = packageName,
-        )
-    }
-
-    /**
-     * A project-scoped command may not touch the device until the user has chosen its app.
-     * The agent gets a normal failure envelope; the app shows the picker or posts a notification.
-     */
-    private fun targetProblem(
-        context: Context,
-        project: BuildSetup.Project,
-        resolution: TargetResolution?,
-    ): JsonObject? = when (resolution) {
-        is TargetResolution.Ready -> null
-        is TargetResolution.NeedsSelection -> {
-            val request = AutomationTargets.ask(
-                context,
-                project.id,
-                project.name,
-                resolution.suggestedPackage,
-            )
-            targetRequestEnvelope(project, request.suggestedPackage, "Choose the app the AI may control.")
-        }
-        is TargetResolution.Uninstalled -> {
-            val request = AutomationTargets.ask(
-                context,
-                project.id,
-                project.name,
-                resolution.target.projectPackage ?: AutomationTargets.projectPackage(context, project),
-            )
-            targetRequestEnvelope(
-                project,
-                request.suggestedPackage,
-                "${resolution.target.label} is no longer installed. Choose another app.",
-            )
-        }
-        null -> {
-            val request = AutomationTargets.ask(
-                context,
-                project.id,
-                project.name,
-                AutomationTargets.projectPackage(context, project),
-            )
-            targetRequestEnvelope(project, request.suggestedPackage, "Choose the app the AI may control.")
-        }
-    }
-
-    private fun targetRequestEnvelope(
-        project: BuildSetup.Project,
-        suggestedPackage: String?,
-        message: String,
-    ): JsonObject = CommandEnvelope.failed(
-        message,
-        code = "needs_target_app",
-        remedy = "Choose the target app in CloseCode, then retry the command.",
-    ).apply {
-        addProperty("needsUser", true)
-        addProperty("project", project.slug)
-        addProperty("projectId", project.id)
-        suggestedPackage?.let { addProperty("suggestedPackage", it) }
+        return UiScript.run(context, project?.directory, args(request), string(request, "cwd"))
     }
 
     private fun apps(context: Context, request: JsonObject): JsonObject {
@@ -547,27 +459,7 @@ object CloseCodeControl {
             cwd = string(request, "cwd"),
             slug = string(request, "project"),
         ) ?: return error("Run closecode from a registered project folder.")
-        val target = AutomationTargets.resolve(context, project)
-        targetProblem(context, project, target)?.let { return it }
-        val packageName = (target as TargetResolution.Ready).target.packageName
-        return DeviceTools.screenshot(
-            context,
-            project.directory,
-            args(request).firstOrNull(),
-            expectedPackage = packageName,
-        )
-    }
-
-    private fun input(context: Context, request: JsonObject): JsonObject {
-        val project = resolveProject(
-            context,
-            cwd = string(request, "cwd"),
-            slug = string(request, "project"),
-        ) ?: return DeviceTools.input(args(request), context = context)
-        val target = AutomationTargets.resolve(context, project)
-        targetProblem(context, project, target)?.let { return it }
-        val packageName = (target as TargetResolution.Ready).target.packageName
-        return DeviceTools.input(args(request), expectedPackage = packageName, context = context)
+        return DeviceTools.screenshot(context, project.directory, args(request).firstOrNull())
     }
 
     private suspend fun describe(context: Context, request: JsonObject): JsonObject {
@@ -1135,11 +1027,6 @@ object CloseCodeControl {
         send(output, install)
         if (install.get("ok")?.asBoolean != true) return false
         if (install.get("needsUser")?.asBoolean == true) return false
-        val target = AutomationTargets.resolve(context, run.project)
-        targetProblem(context, run.project, target)?.let {
-            send(output, it)
-            return false
-        }
         val launch = DeviceTools.launch(context, run.project.directory, null)
         send(output, launch)
         if (launch.get("ok")?.asBoolean != true) return false

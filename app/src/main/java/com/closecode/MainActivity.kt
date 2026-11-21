@@ -1,10 +1,6 @@
 package com.closecode
 
-import android.content.pm.PackageManager
-import android.content.res.Configuration
-import android.os.Build
 import android.os.Bundle
-import android.util.Rational
 import androidx.activity.ComponentActivity
 import java.io.File
 import com.closecode.ui.project.headBranch
@@ -15,17 +11,12 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.key
 import androidx.compose.runtime.rememberCoroutineScope
 import com.closecode.build.GradleUserProperties
 import com.closecode.build.PlatformStore
 import com.closecode.control.CloseCodeControl
-import com.closecode.device.control.AutomationTargets
-import com.closecode.overlay.OpenCodeFloatService
-import com.closecode.ui.ide.OpenCodeUi
-import com.closecode.ui.TargetAppPicker
 import com.closecode.debug.BuildInfo
 import com.closecode.debug.DebugLog
 import com.closecode.debug.DebugReport
@@ -97,57 +88,6 @@ class MainActivity : ComponentActivity() {
         if (intent.getStringExtra(ConsentNotifier.EXTRA_OPEN) == ConsentNotifier.OPEN_PERMISSIONS) {
             agentPermissionsRequested.value = true
         }
-        AutomationTargets.restore(applicationContext)
-        handleOpenCodeIntent(intent)
-    }
-
-    override fun onStart() {
-        super.onStart()
-        OpenCodeFloatService.stop(this)
-    }
-
-    override fun onStop() {
-        super.onStop()
-        if (OpenCodeUi.floating && !isInPictureInPictureMode) {
-            OpenCodeFloatService.start(this)
-        }
-    }
-
-    override fun onUserLeaveHint() {
-        super.onUserLeaveHint()
-        if (OpenCodeUi.visible && OpenCodeUi.floating) enterOpenCodePip(immediate = true)
-    }
-
-    override fun onPictureInPictureModeChanged(
-        isInPictureInPictureMode: Boolean,
-        newConfig: Configuration,
-    ) {
-        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
-        OpenCodeUi.inPip = isInPictureInPictureMode
-    }
-
-    fun enterOpenCodePip(immediate: Boolean = false): Boolean {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return false
-        if (!packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)) return false
-        OpenCodeUi.visible = true
-        val params = android.app.PictureInPictureParams.Builder()
-            .setAspectRatio(Rational(9, 16))
-            .build()
-        val enter = Runnable {
-            if (!isFinishing && !isDestroyed) {
-                runCatching { enterPictureInPictureMode(params) }
-            }
-        }
-        if (immediate) enter.run() else window.decorView.postDelayed(enter, 350)
-        return true
-    }
-
-    private fun handleOpenCodeIntent(intent: android.content.Intent?) {
-        if (intent?.getBooleanExtra(EXTRA_OPEN_OPEN_CODE, false) != true) return
-        OpenCodeUi.visible = true
-        if (intent.getBooleanExtra(EXTRA_ENTER_OPEN_CODE_PIP, false)) {
-            enterOpenCodePip()
-        }
     }
 
     // Keyboard visibility from the window height, registered while attached: the visible frame
@@ -189,8 +129,6 @@ class MainActivity : ComponentActivity() {
         if (intent?.getStringExtra(ConsentNotifier.EXTRA_OPEN) == ConsentNotifier.OPEN_PERMISSIONS) {
             agentPermissionsRequested.value = true
         }
-        AutomationTargets.restore(applicationContext)
-        handleOpenCodeIntent(intent)
         // A crash leaves its report in a file; the next launch offers it up for copying or
         // sharing instead of swallowing it. There is no logcat on a phone, so this dialog is
         // the whole report.
@@ -556,7 +494,6 @@ class MainActivity : ComponentActivity() {
                             }
                         }
                     }
-                    TargetPickerHost()
                     if (com.closecode.device.AutomationStatus.active) {
                         Row(
                             modifier = Modifier
@@ -584,11 +521,6 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    companion object {
-        const val EXTRA_OPEN_OPEN_CODE = "closecode.open_opencode"
-        const val EXTRA_ENTER_OPEN_CODE_PIP = "closecode.open_opencode_pip"
-    }
-
     private fun encodeRecord(record: ProjectRecord): String = ProjectCodec.encode(
         Project(
             name = record.name,
@@ -600,26 +532,6 @@ class MainActivity : ComponentActivity() {
             slug = record.slug,
             id = record.id,
         )
-    )
-}
-
-@Composable
-private fun TargetPickerHost() {
-    val context = LocalContext.current
-    val request by AutomationTargets.request.collectAsState()
-    val current = request ?: return
-    TargetAppPicker(
-        projectName = current.projectName,
-        suggestedPackage = current.suggestedPackage,
-        onDismiss = { AutomationTargets.dismiss(context, current.projectId) },
-        onSelected = { app ->
-            AutomationTargets.select(
-                context,
-                current.projectId,
-                current.suggestedPackage,
-                app.packageName,
-            )
-        },
     )
 }
 

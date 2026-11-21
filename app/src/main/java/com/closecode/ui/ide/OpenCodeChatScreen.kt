@@ -95,7 +95,7 @@ import org.json.JSONObject
  *
  * V2's server is password-protected even on loopback. The official page receives the password
  * once as `auth_token`, then keeps it in its own storage; the app's own API calls use Basic auth.
- * The page's console errors are copied into [OpenCodePageLog] so the AI tab
+ * The page's console and its own network failures are copied into [OpenCodePageLog] so the AI tab
  * can show them when the page loads but does not work. The password is stripped from every log
  * line and from the address shown in the bar.
  */
@@ -111,10 +111,6 @@ fun OpenCodeChatScreen(
     generation: Int = 0,
     onBack: () -> Unit,
     onAuthenticate: () -> Unit,
-    onChooseTarget: () -> Unit = {},
-    floating: Boolean = false,
-    onFloat: () -> Unit = {},
-    onStopFloat: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val c = LocalPageColors.current
@@ -204,10 +200,6 @@ fun OpenCodeChatScreen(
             onBack = onBack,
             onAuthenticate = onAuthenticate,
             onRefresh = { holder.view?.reload() },
-            onChooseTarget = onChooseTarget,
-            floating = floating,
-            onFloat = onFloat,
-            onStopFloat = onStopFloat,
         )
         Box(
             Modifier
@@ -331,6 +323,7 @@ fun OpenCodeChatScreen(
                             ) {
                                 if (startedUrl != null) currentUrl = displayPageUrl(startedUrl)
                                 OpenCodePageLog.add("page started: ${displayPageUrl(startedUrl.orEmpty())}")
+                                installPageLog(view)
                                 installViewportFix(view)
                             }
 
@@ -350,6 +343,7 @@ fun OpenCodeChatScreen(
                                         shown,
                                     )
                                 }
+                                installPageLog(view)
                                 installViewportFix(view)
                                 holder.bootstrap = false
                                 // React can mount a moment after the document finishes; apply
@@ -411,8 +405,9 @@ fun OpenCodeChatScreen(
  * Screen 50's header: OpenCode (the origin, bold) and Chat (the current screen).
  *
  * OpenCode's page has its own header and its own composer; this bar only says where the reader
- * came from and offers the way out. The page itself is untouched below it. A visible three-dot
- * button opens the same actions that are also available from a long-press on the title.
+ * came from and offers the way out. The page itself is untouched below it. The refresh, browser,
+ * copy and authenticate actions stay available from a long-press on the title, so the drawn
+ * header keeps the exact two-part title and no extra button.
  */
 @Composable
 private fun OpenCodePageBar(
@@ -420,10 +415,6 @@ private fun OpenCodePageBar(
     onBack: () -> Unit,
     onAuthenticate: () -> Unit,
     onRefresh: () -> Unit,
-    onChooseTarget: () -> Unit,
-    floating: Boolean,
-    onFloat: () -> Unit,
-    onStopFloat: () -> Unit,
 ) {
     val c = LocalPageColors.current
     val context = LocalContext.current
@@ -453,7 +444,6 @@ private fun OpenCodePageBar(
             Row(
                 Modifier
                     .fillMaxWidth()
-                    .padding(end = 40.dp)
                     .pointerInput(Unit) {
                         detectTapGestures(onLongPress = { menuOpen = true })
                     },
@@ -489,20 +479,6 @@ private fun OpenCodePageBar(
                     },
                 )
                 DropdownMenuItem(
-                    text = { PageBarMenuText("Target app") },
-                    onClick = {
-                        menuOpen = false
-                        onChooseTarget()
-                    },
-                )
-                DropdownMenuItem(
-                    text = { PageBarMenuText(if (floating) "Stop floating" else "Float OpenCode") },
-                    onClick = {
-                        menuOpen = false
-                        if (floating) onStopFloat() else onFloat()
-                    },
-                )
-                DropdownMenuItem(
                     text = { PageBarMenuText("Open in browser") },
                     onClick = {
                         menuOpen = false
@@ -530,22 +506,6 @@ private fun OpenCodePageBar(
                         menuOpen = false
                         onBack()
                     },
-                )
-            }
-            Box(
-                modifier = Modifier
-                    .align(Alignment.CenterEnd)
-                    .size(40.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .clickable { menuOpen = true }
-                    .semantics { contentDescription = "More OpenCode actions" },
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    text = "⋮",
-                    color = c.mock.text,
-                    fontSize = 22.sp,
-                    fontFamily = Sans,
                 )
             }
         }
@@ -656,6 +616,18 @@ private fun rememberPagePath(
         .edit()
         .putString(PAGE_PATH_PREFIX + directory, path)
         .apply()
+}
+
+/**
+ * Adds the page-log hooks to the page that is loading.
+ *
+ * The hooks print one line for every fetch, XHR and event-source request and for every page
+ * error. The WebView's console client copies those lines into [OpenCodePageLog]. Nothing here
+ * sends data anywhere; it only makes the page's own failures visible to the AI tab.
+ */
+private fun installPageLog(view: WebView?) {
+    if (view == null) return
+    runCatching { view.evaluateJavascript(PAGE_LOG_SCRIPT, null) }
 }
 
 private fun installResumeScript(
@@ -925,5 +897,54 @@ private const val PAGE_VIEWPORT_SCRIPT = """
         }
         apply();
         rewriteStyles();
+    })();
+"""
+
+private const val PAGE_LOG_SCRIPT = """
+    (function () {
+        if (window.__closecodePageLog) return;
+        window.__closecodePageLog = true;
+        var report = function (text) {
+            try { console.log(text); } catch (e) {}
+        };
+        var originalFetch = window.fetch;
+        if (originalFetch) {
+            window.fetch = function () {
+                var input = arguments[0];
+                var url = (input && input.url) ? input.url : String(input);
+                return originalFetch.apply(window, arguments).then(function (response) {
+                    report('[fetch] ' + response.status + ' ' + url);
+                    return response;
+                }, function (error) {
+                    report('[fetch] FAILED ' + url + ' ' + error);
+                    throw error;
+                });
+            };
+        }
+        var originalOpen = XMLHttpRequest.prototype.open;
+        XMLHttpRequest.prototype.open = function (method, url) {
+            this.addEventListener('loadend', function () {
+                report('[xhr] ' + method + ' ' + this.status + ' ' + url);
+            });
+            return originalOpen.apply(this, arguments);
+        };
+        window.addEventListener('error', function (event) {
+            report('[pageerror] ' + event.message + ' ' + event.filename + ':' + event.lineno);
+        });
+        window.addEventListener('unhandledrejection', function (event) {
+            report('[promise] ' + event.reason);
+        });
+        var OriginalEventSource = window.EventSource;
+        if (OriginalEventSource) {
+            window.EventSource = function (url, config) {
+                report('[sse] open ' + url);
+                var source = new OriginalEventSource(url, config);
+                source.addEventListener('error', function () {
+                    report('[sse] error ' + url);
+                });
+                return source;
+            };
+            window.EventSource.prototype = OriginalEventSource.prototype;
+        }
     })();
 """

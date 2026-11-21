@@ -276,30 +276,12 @@ internal fun IdeScreen(
     LaunchedEffect(slug, collapsedFolders) {
         kvStore.putString("collapsed_$projectId", collapsedFolders.joinToString(""))
     }
-    // Folders start closed: on the first open of a project (no stored choice yet) every
-    // folder collapses once the tree loads, so the reader opens only what they need.
-    // The choice persists afterwards, so reopening a folder survives relaunches.
-    // Captured before the write-back above ever runs, so first-run detection survives it.
-    val hadStoredCollapsed = remember(slug) { kvStore.getString("collapsed_$projectId", null) != null }
+    // Every project opens with every folder closed, so the first frame never walks or opens
+    // files the reader did not ask for.
     var collapsedSeeded by remember(slug) { mutableStateOf(false) }
-    LaunchedEffect(slug, diskTree) {
-        if (!collapsedSeeded && !hadStoredCollapsed && diskTree.isNotEmpty()) {
-            collapsedFolders = diskTree
-                .filter { it.kind == FileKind.Folder }
-                .map { it.path }.toSet()
-            collapsedSeeded = true
-        }
-    }
     // Reopening restores the last session: open tabs, the active file, and each file's caret
     // and scroll. Entries use the unit separator like the collapsed set; a corrupt value parses
     // to nothing rather than to a tab that does not exist.
-    val restoredTabNames = remember(slug) {
-        kvStore.getString("restore_tabs_$projectId", null).orEmpty()
-            .split('').filter { it.isNotEmpty() }
-    }
-    val restoredActive = remember(slug) {
-        kvStore.getString("restore_active_$projectId", null)?.takeIf { it.isNotEmpty() }
-    }
     val restoredCaret = remember(slug) {
         kvStore.getString("restore_caret_$projectId", null).orEmpty()
             .split('').mapNotNull { entry ->
@@ -454,16 +436,7 @@ internal fun IdeScreen(
     var historyOpen by remember { mutableStateOf(false) }
     // OpenCode's own web page, opened from the AI tab's Running card. It covers the screen,
     // like the clone route: it is a browser, not a panel inside the drawer.
-    var openCodeChat by remember { mutableStateOf(OpenCodeUi.visible) }
-    // MainActivity can change this from a notification or the floating bubble. Keep the local
-    // page state and the shared state in step without making the page itself global state.
-    LaunchedEffect(openCodeChat) { OpenCodeUi.visible = openCodeChat }
-    LaunchedEffect(OpenCodeUi.visible) {
-        if (openCodeChat != OpenCodeUi.visible) openCodeChat = OpenCodeUi.visible
-    }
-    DisposableEffect(Unit) {
-        onDispose { OpenCodeUi.visible = false }
-    }
+    var openCodeChat by remember { mutableStateOf(false) }
     var commitOpen by remember { mutableStateOf<String?>(null) }
     // The full build log over everything, for the same reason: errors want the whole screen.
     var buildLogOpen by remember { mutableStateOf(false) }
@@ -1019,42 +992,19 @@ internal fun IdeScreen(
             runCatching { repository.tree(slug, showGenerated) }.getOrDefault(emptyList())
         }
         diskTree = files
+        if (!collapsedSeeded && files.isNotEmpty()) {
+            collapsedFolders = files
+                .filter { it.kind == FileKind.Folder }
+                .map { it.path }.toSet()
+            collapsedSeeded = true
+        }
         treeLoading = false
         if (treeVersion != 0) return@LaunchedEffect
-        // Reopening restores the last session when it still matches the tree; otherwise the
-        // first three files open as before. Paths that no longer exist are dropped silently;
-        // entries saved by older builds held names and simply match nothing.
-        val remembered = restoredTabNames.mapNotNull { path ->
-            files.firstOrNull { it.kind != FileKind.Folder && it.path == path }
-        }
-        val sources = if (remembered.isNotEmpty()) remembered
-        else files.filter { it.kind != FileKind.Folder }.take(3)
-        tabs = sources
-        active = sources.firstOrNull { it.path == restoredActive }?.path
-            ?: sources.firstOrNull()?.path.orEmpty()
-        selectedPath = active.ifEmpty { null }
-        val loaded = withContext(Dispatchers.IO) {
-            sources.mapNotNull { file ->
-                runCatching { repository.readFile(slug, file.path) }.getOrNull()
-                    ?.let { file.path to it }
-            }
-        }
-        loaded.forEach { (path, text) ->
-            diskContents[path] = text
-            noteContent(path)
-            // An empty buffer for a file that has text is the editor's opening seed, not an
-            // edit. Drop it so the reseed below can show the text that just arrived.
-            if (liveBuffers[path].isNullOrEmpty() && text.isNotEmpty()) liveBuffers.remove(path)
-        }
-        // The editor composes before this read lands and seeds from an empty buffer. If the
-        // reader has not typed into it, reseed now: otherwise the empty seed stays on screen,
-        // differs from the text that just arrived, and auto save writes the empty buffer over
-        // the file. A slow device makes that race wide enough to lose a real file. An empty
-        // live buffer counts as "not typed into": it is the seed, and must not win over disk.
-        val live = liveBuffers[active]
-        if (live == null || (live.isEmpty() && diskContents[active]?.isNotEmpty() == true)) {
-            sourceRevision++
-        }
+        // No file is open when a project opens. Opening one is always the reader's choice,
+        // so the IDE does not read every restored tab before the first frame.
+        tabs = emptyList()
+        active = ""
+        selectedPath = null
     }
 
     val activeFile = tabs.firstOrNull { it.path == active }
@@ -3721,36 +3671,6 @@ internal fun IdeScreen(
                 onAuthenticate = {
                     openCodeChat = false
                     authenticateOpenCode()
-                },
-                onChooseTarget = {
-                    val record = repository.find(slug)
-                    if (record != null) {
-                        com.closecode.device.control.AutomationTargets.showPicker(
-                            context,
-                            projectId,
-                            projectName,
-                            repository.packageOf(record),
-                        )
-                    }
-                },
-                floating = OpenCodeUi.floating,
-                onFloat = {
-                    OpenCodeUi.floating = true
-                    openCodeChat = false
-                },
-                onStopFloat = { OpenCodeUi.floating = false },
-            )
-        }
-
-        if (OpenCodeUi.floating && !openCodeChat) {
-            OpenCodeFloatingBubble(
-                onOpen = { openCodeChat = true },
-                onLive = {
-                    (context as? com.closecode.MainActivity)?.enterOpenCodePip()
-                },
-                onClose = {
-                    OpenCodeUi.floating = false
-                    OpenCodeUi.visible = false
                 },
             )
         }
