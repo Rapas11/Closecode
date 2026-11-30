@@ -111,6 +111,40 @@ class GeneratedProjectRepairTest {
     }
 
     @Test
+    fun anOldGeneratedGradleProjectGetsTheEnvironmentSettings() {
+        val dir = tmp.newFolder("gradle-project")
+        File(dir, "build.gradle.kts").writeText("")
+        val properties = File(dir, "gradle.properties")
+        properties.writeText(
+            "org.gradle.parallel=true\n" +
+                "org.gradle.caching=true\n" +
+                "kotlin.compiler.execution.strategy=in-process\n",
+        )
+
+        val changed = GeneratedProjectRepair.repair(dir, imported = false)
+
+        assertEquals(1, changed)
+        val text = properties.readText()
+        assertFalse(text.contains("org.gradle.parallel="))
+        assertFalse(text.contains("org.gradle.caching="))
+        assertFalse(text.contains("kotlin.compiler.execution.strategy="))
+        assertTrue(text.contains("android.useAndroidX=true"))
+        assertTrue(text.contains("org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8"))
+    }
+
+    @Test
+    fun anImportedGradleProjectIsNotRewritten() {
+        val dir = tmp.newFolder("imported-gradle-project")
+        File(dir, "build.gradle.kts").writeText("")
+        val properties = File(dir, "gradle.properties")
+        properties.writeText("org.gradle.parallel=true\n")
+        val before = properties.readText()
+
+        assertEquals(0, GeneratedProjectRepair.repair(dir, imported = true))
+        assertEquals(before, properties.readText())
+    }
+
+    @Test
     fun aFileThatDoesNotUseTextIsLeftAlone() {
         val dir = projectWith(
             """

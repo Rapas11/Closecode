@@ -194,6 +194,22 @@ class ProjectStoreTest {
     }
 
     @Test
+    fun androidScaffoldUsesTheEnvironmentGradleProperties() {
+        val properties = Scaffold.filesFor("Notes", selection(TemplateTab.App, 2), config())
+            .first { it.path == "gradle.properties" }
+            .content
+
+        assertEquals(
+            "android.useAndroidX=true\n" +
+                "org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8\n",
+            properties,
+        )
+        assertFalse(properties.contains("org.gradle.parallel"))
+        assertFalse(properties.contains("org.gradle.caching"))
+        assertFalse(properties.contains("kotlin.compiler.execution.strategy"))
+    }
+
+    @Test
     fun androidScaffoldPlacesKotlinUnderPackagePath() {
         val files = Scaffold.filesFor("Notes", selection(TemplateTab.App, 0), config("com.example.demo"))
         val main = files.firstOrNull { it.path.endsWith("MainActivity.kt") }

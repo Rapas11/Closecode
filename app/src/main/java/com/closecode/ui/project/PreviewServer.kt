@@ -68,34 +68,41 @@ class PreviewServer(
 
     fun baseUrl(): String = "http://${if (host == "0.0.0.0") "127.0.0.1" else host}:$port"
 
-    private fun handle(socket: Socket) {
-        socket.soTimeout = 5_000
-        socket.use { client ->
-            val reader = BufferedReader(InputStreamReader(client.getInputStream(), StandardCharsets.UTF_8))
-            val requestLine = reader.readLine() ?: return
-            // Consume headers; the preview server does not need them.
-            var headerLines = 0
-            while (headerLines < 100) {
-                val line = reader.readLine() ?: return
-                headerLines++
-                if (line.isEmpty()) break
+    internal fun handle(socket: Socket) {
+        try {
+            socket.soTimeout = 5_000
+            socket.use { client ->
+                val reader = BufferedReader(InputStreamReader(client.getInputStream(), StandardCharsets.UTF_8))
+                val requestLine = reader.readLine() ?: return
+                // Consume headers; the preview server does not need them.
+                var headerLines = 0
+                while (headerLines < 100) {
+                    val line = reader.readLine() ?: return
+                    headerLines++
+                    if (line.isEmpty()) break
+                }
+                val parts = requestLine.split(' ')
+                if (parts.size < 2 || parts[0] != "GET") {
+                    writeStatus(client, 405, "Method Not Allowed", "text/plain", "Method Not Allowed".toByteArray())
+                    return
+                }
+                val file = resolveVisibleFile(parts[1])
+                if (file == null) {
+                    writeStatus(client, 404, "Not Found", "text/plain", "Not Found".toByteArray())
+                    return
+                }
+                val bytes = runCatching { file.readBytes() }.getOrNull()
+                if (bytes == null) {
+                    writeStatus(client, 500, "Read Failed", "text/plain", "Read Failed".toByteArray())
+                    return
+                }
+                writeStatus(client, 200, "OK", contentTypeFor(file.name), bytes)
             }
-            val parts = requestLine.split(' ')
-            if (parts.size < 2 || parts[0] != "GET") {
-                writeStatus(client, 405, "Method Not Allowed", "text/plain", "Method Not Allowed".toByteArray())
-                return
-            }
-            val file = resolveVisibleFile(parts[1])
-            if (file == null) {
-                writeStatus(client, 404, "Not Found", "text/plain", "Not Found".toByteArray())
-                return
-            }
-            val bytes = runCatching { file.readBytes() }.getOrNull()
-            if (bytes == null) {
-                writeStatus(client, 500, "Read Failed", "text/plain", "Read Failed".toByteArray())
-                return
-            }
-            writeStatus(client, 200, "OK", contentTypeFor(file.name), bytes)
+        } catch (_: Exception) {
+            // A WebView can close a preview request before the response is written. That is
+            // one dead connection, not an app failure.
+        } finally {
+            runCatching { socket.close() }
         }
     }
 

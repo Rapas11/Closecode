@@ -11,9 +11,12 @@ plugins {
 // The build number is raised for every APK handed to the user. The More sheet, every log
 // and every report print it beside the version name and the short commit, so whichever
 // APK is installed says which one it is. ("unknown" only when git is not reachable.)
-val closecodeBuild = 106
+val closecodeBuild = 119
+// Kept separate from the displayed build number so an update can move past an installed
+// build even when the user-facing number stays the same.
+val closecodeVersionCode = 119
 // The last number in the user-facing version is the passing test count at build time.
-val closecodeTests = 1779
+val closecodeTests = 1805
 val closecodeGitCommit: String = runCatching {
     providers.exec { commandLine("git", "rev-parse", "--short", "HEAD") }
         .standardOutput.asText.get().trim()
@@ -33,7 +36,7 @@ android {
         // OpenCode, the terminal and the toolchain matters more than the newest target level.
         minSdk = 28
         targetSdk = 28
-        versionCode = closecodeBuild
+        versionCode = closecodeVersionCode
         versionName = "0.$closecodeBuild.$closecodeTests"
         buildConfigField("String", "GIT_COMMIT", "\"$closecodeGitCommit\"")
 

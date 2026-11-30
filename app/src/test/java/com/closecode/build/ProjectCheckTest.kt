@@ -43,6 +43,7 @@ class ProjectCheckTest {
         otherPackages: Map<String, String> = emptyMap(),
         freeBytes: Long? = null,
         cacheModules: Set<String> = emptySet(),
+        gradle: Boolean = false,
     ): ProjectCheck.Report = ProjectCheck.check(
         tmp.root,
         "biz",
@@ -55,6 +56,7 @@ class ProjectCheckTest {
             freeBytes = freeBytes,
             cacheModules = cacheModules,
         ),
+        gradle = gradle,
     )
 
     // -- the package rule -----------------------------------------------------------
@@ -476,6 +478,26 @@ class ProjectCheckTest {
         // already names 2.0.21, so it is not reported a second time as a Compose error.
         assertTrue(
             report.errors.none { "The Compose compiler 2.0.21 is not supported yet" in it.message },
+        )
+    }
+
+    // -- old build-speed overrides ---------------------------------------------------
+
+    @Test
+    fun oldPhoneSpeedOverridesAreReported() {
+        template()
+        val properties = File(tmp.root, "gradle.properties")
+        properties.writeText(
+            properties.readText() +
+                "org.gradle.parallel=true\n" +
+                "org.gradle.caching=true\n" +
+                "kotlin.compiler.execution.strategy=in-process\n",
+        )
+        val report = report(gradle = true)
+        assertTrue(
+            report.notes.any {
+                "old phone speed overrides" in it.message && it.file == "gradle.properties"
+            },
         )
     }
 }

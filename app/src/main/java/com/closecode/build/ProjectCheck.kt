@@ -383,8 +383,9 @@ object ProjectCheck {
             )
         }
 
-        // 11. Build speed: a project that was made before the phone settings existed can be
-        // given them in one tap, so the app says so rather than leaving the project slow.
+        // 11. Build settings: old CloseCode projects may still carry the Build 99 phone
+        // overrides. They are reported so one tap can put the project back on the same
+        // settings this environment uses.
         if (gradle) {
             val properties = File(projectDir, "gradle.properties")
             val text = if (properties.isFile) {
@@ -392,15 +393,15 @@ object ProjectCheck {
             } else {
                 ""
             }
-            val missing = com.closecode.control.SpeedCommand.SPEED_SETTINGS.filter { (key, _) ->
-                !text.lines().any { it.trimStart().startsWith("$key=") }
+            val legacy = GradleUserProperties.LEGACY_SPEED_KEYS.filter { key ->
+                text.lines().any { it.trimStart().startsWith("$key=") }
             }
-            if (missing.isNotEmpty()) {
+            if (legacy.isNotEmpty()) {
                 findings += Finding(
                     Severity.Note,
-                    "This project builds without the fast settings. " +
-                        "Run closecode speed, or Project settings > Build speed, to use every " +
-                        "core, reuse finished builds and compile Kotlin in one JVM.",
+                    "This project has old phone speed overrides. " +
+                        "Run closecode speed, or Project settings > Build settings, to match " +
+                        "this environment.",
                     "gradle.properties",
                 )
             }

@@ -24,6 +24,15 @@ class DeviceControlTest {
     }
 
     @Test
+    fun clipboardArgumentsAcceptSetAndBareText() {
+        assertEquals("hello world", DeviceControl.clipboardText(listOf("set", "hello", "world")))
+        assertEquals("hello", DeviceControl.clipboardText(listOf("hello")))
+        assertEquals(null, DeviceControl.clipboardText(listOf("get")))
+        assertEquals(null, DeviceControl.clipboardText(listOf("set")))
+        assertEquals(null, DeviceControl.clipboardText(emptyList()))
+    }
+
+    @Test
     fun sensitivePackagesAreProtectedByDefault() {
         assertTrue(DeviceControl.isProtected("com.example.bank"))
         assertTrue(DeviceControl.isProtected("com.auth.authenticator"))

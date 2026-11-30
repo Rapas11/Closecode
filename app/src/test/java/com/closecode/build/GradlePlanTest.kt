@@ -67,6 +67,14 @@ class GradlePlanTest {
         assertFalse(invocation.command.any { it == toolchain.gradle.absolutePath })
         assertTrue(invocation.command.contains("-Psdk.dir=${toolchain.sdkRoot.absolutePath}"))
         assertTrue(invocation.command.any { it.startsWith("-Pandroid.aapt2FromMavenOverride=") })
+        assertTrue(
+            invocation.command.contains("-Dorg.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8"),
+        )
+        assertFalse(invocation.command.any { it.contains("org.gradle.workers.max") })
+        assertFalse(invocation.command.any { it.contains("org.gradle.parallel") })
+        assertFalse(invocation.command.any { it.contains("org.gradle.caching") })
+        assertFalse(invocation.command.any { it.contains("kotlin.compiler.execution.strategy") })
+        assertFalse(invocation.command.any { it.contains("org.gradle.vfs.watch") })
         assertEquals(project, invocation.workingDir)
         assertEquals(toolchain.sdkRoot.absolutePath, invocation.environment["ANDROID_HOME"])
         assertEquals(toolchain.gradleHome.absolutePath, invocation.environment["GRADLE_USER_HOME"])
@@ -144,6 +152,22 @@ class GradlePlanTest {
         File(project, "app/build/outputs/apk/release/app-release.apk").writeText("release")
         assertEquals(new, GradlePlan.findApk(project, "debug"))
         assertFalse(old == GradlePlan.findApk(project, "debug"))
+    }
+
+    @Test
+    fun anyApkSearchesBothGradleOutputLayouts() {
+        val project = tmp.newFolder("any-apk-project")
+        val appDebug = File(project, "app/build/outputs/apk/debug").apply { mkdirs() }
+        File(appDebug, "app-debug.apk").apply {
+            writeText("app")
+            setLastModified(2_000)
+        }
+        val rootDebug = File(project, "build/outputs/apk/debug").apply { mkdirs() }
+        val newest = File(rootDebug, "app-debug.apk").apply {
+            writeText("root")
+            setLastModified(3_000)
+        }
+        assertEquals(newest, GradlePlan.findAnyApk(project))
     }
 
     @Test

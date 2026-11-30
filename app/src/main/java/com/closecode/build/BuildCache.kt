@@ -61,7 +61,14 @@ class BuildCache(private val root: File) {
             .sortedBy { it.relativeTo(projectDir).path }
             .forEach { file ->
                 text(file.relativeTo(projectDir).path)
-                digest.update(file.readBytes())
+                file.inputStream().use { input ->
+                    val buffer = ByteArray(64 * 1024)
+                    while (true) {
+                        val read = input.read(buffer)
+                        if (read < 0) break
+                        digest.update(buffer, 0, read)
+                    }
+                }
                 digest.update(0)
             }
         return digest.digest().joinToString("") { "%02x".format(it) }

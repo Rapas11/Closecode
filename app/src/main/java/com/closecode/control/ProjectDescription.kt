@@ -49,10 +49,7 @@ internal object ProjectDescription {
             .walkTopDown().count { it.isFile }
         val assets = File(project.directory, "app/src/main/assets")
             .walkTopDown().count { it.isFile }
-        val apk = listOf(
-            "build/outputs/apk/debug/app-debug.apk",
-            "build/outputs/apk/release/app-release.apk",
-        ).map { File(project.directory, it) }.firstOrNull { it.isFile }
+        val apk = com.closecode.build.GradlePlan.findAnyApk(project.directory)
         val buildJson = File(project.directory, "build/build.json").takeIf { it.isFile }
         return Facts(
             packageName = project.savedPackage?.takeIf { it.isNotBlank() }

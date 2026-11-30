@@ -39,8 +39,6 @@ import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -57,16 +55,15 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.zIndex
 import com.closecode.ai.OpenCodePageLog
 import com.closecode.ai.OpenCodeSessions
 import com.closecode.ai.isRestorableOpenCodePage
@@ -110,7 +107,7 @@ fun OpenCodeChatScreen(
     basicAuth: String = "",
     generation: Int = 0,
     onBack: () -> Unit,
-    onAuthenticate: () -> Unit,
+    onChooseTarget: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val c = LocalPageColors.current
@@ -125,10 +122,7 @@ fun OpenCodeChatScreen(
         )
         return PageTarget(withAuthToken(target, authToken), false)
     }
-    val initialTarget = remember(baseUrl, projectUrl, projectDirectory, sessionId, authToken) {
-        pageTarget()
-    }
-    var currentUrl by remember { mutableStateOf(displayPageUrl(initialTarget.url)) }
+    var menuOpen by remember { mutableStateOf(false) }
     var fileCallback by remember { mutableStateOf<ValueCallback<Array<Uri>>?>(null) }
     val fileLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartActivityForResult(),
@@ -178,7 +172,6 @@ fun OpenCodeChatScreen(
         holder.authToken = authToken
         holder.basicAuth = basicAuth
         holder.bootstrap = target.bootstrap
-        currentUrl = displayPageUrl(target.url)
         OpenCodePageLog.add("open ${displayPageUrl(target.url)}")
         view.loadUrl(target.url)
     }
@@ -190,22 +183,21 @@ fun OpenCodeChatScreen(
         }
     }
 
-    Column(
+    Box(
         modifier
             .fillMaxSize()
             .background(c.mock.page),
     ) {
-        OpenCodePageBar(
-            url = currentUrl,
-            onBack = onBack,
-            onAuthenticate = onAuthenticate,
-            onRefresh = { holder.view?.reload() },
-        )
-        Box(
-            Modifier
-                .weight(1f)
-                .fillMaxWidth(),
-        ) {
+        Column(Modifier.fillMaxSize()) {
+            OpenCodePageBar(
+                onBack = onBack,
+                onMenuOpen = { menuOpen = true },
+            )
+            Box(
+                Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
+            ) {
             AndroidView(
                 factory = { webContext ->
                     if (com.closecode.BuildConfig.DEBUG) {
@@ -307,7 +299,6 @@ fun OpenCodeChatScreen(
                             ) {
                                 if (pageUrl == null) return
                                 val shown = displayPageUrl(pageUrl)
-                                currentUrl = shown
                                 rememberPagePath(
                                     view?.context,
                                     holder.baseUrl,
@@ -321,7 +312,6 @@ fun OpenCodeChatScreen(
                                 startedUrl: String?,
                                 favicon: Bitmap?,
                             ) {
-                                if (startedUrl != null) currentUrl = displayPageUrl(startedUrl)
                                 OpenCodePageLog.add("page started: ${displayPageUrl(startedUrl.orEmpty())}")
                                 installPageLog(view)
                                 installViewportFix(view)
@@ -335,7 +325,6 @@ fun OpenCodeChatScreen(
                                 OpenCodePageLog.add("page finished: ${displayPageUrl(finishedUrl.orEmpty())}")
                                 if (finishedUrl != null) {
                                     val shown = displayPageUrl(finishedUrl)
-                                    currentUrl = shown
                                     rememberPagePath(
                                         view?.context,
                                         holder.baseUrl,
@@ -395,8 +384,32 @@ fun OpenCodeChatScreen(
                         loadUrl(target.url)
                     }
                 },
-                modifier = Modifier.fillMaxSize(),
-            )
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+        }
+        if (menuOpen) {
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .zIndex(1f)
+                    .windowInsetsPadding(WindowInsets.statusBars),
+            ) {
+                OverflowMenu(
+                    actions = listOf(
+                        OverflowAction("Refresh", "↻") {
+                            menuOpen = false
+                            holder.view?.reload()
+                        },
+                        OverflowAction("Target app", "◎") {
+                            menuOpen = false
+                            onChooseTarget()
+                        },
+                    ),
+                    onPick = { menuOpen = false },
+                    onDismiss = { menuOpen = false },
+                )
+            }
         }
     }
 }
@@ -405,21 +418,15 @@ fun OpenCodeChatScreen(
  * Screen 50's header: OpenCode (the origin, bold) and Chat (the current screen).
  *
  * OpenCode's page has its own header and its own composer; this bar only says where the reader
- * came from and offers the way out. The page itself is untouched below it. The refresh, browser,
- * copy and authenticate actions stay available from a long-press on the title, so the drawn
- * header keeps the exact two-part title and no extra button.
+ * came from and offers the way out. The page itself is untouched below it. A visible three-dot
+ * button opens the same actions that are also available from a long-press on the title.
  */
 @Composable
 private fun OpenCodePageBar(
-    url: String,
     onBack: () -> Unit,
-    onAuthenticate: () -> Unit,
-    onRefresh: () -> Unit,
+    onMenuOpen: () -> Unit,
 ) {
     val c = LocalPageColors.current
-    val context = LocalContext.current
-    val clipboard = LocalClipboardManager.current
-    var menuOpen by remember { mutableStateOf(false) }
 
     Row(
         Modifier
@@ -444,8 +451,9 @@ private fun OpenCodePageBar(
             Row(
                 Modifier
                     .fillMaxWidth()
+                    .padding(end = 40.dp)
                     .pointerInput(Unit) {
-                        detectTapGestures(onLongPress = { menuOpen = true })
+                        detectTapGestures(onLongPress = { onMenuOpen() })
                     },
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -467,60 +475,24 @@ private fun OpenCodePageBar(
                     maxLines = 1,
                 )
             }
-            DropdownMenu(
-                expanded = menuOpen,
-                onDismissRequest = { menuOpen = false },
+            Box(
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .size(40.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable { onMenuOpen() }
+                    .semantics { contentDescription = "More OpenCode actions" },
+                contentAlignment = Alignment.Center,
             ) {
-                DropdownMenuItem(
-                    text = { PageBarMenuText("Refresh") },
-                    onClick = {
-                        menuOpen = false
-                        onRefresh()
-                    },
-                )
-                DropdownMenuItem(
-                    text = { PageBarMenuText("Open in browser") },
-                    onClick = {
-                        menuOpen = false
-                        openOpenCodeInBrowser(context, url)
-                    },
-                )
-                DropdownMenuItem(
-                    text = { PageBarMenuText("Copy link") },
-                    onClick = {
-                        menuOpen = false
-                        clipboard.setText(AnnotatedString(url))
-                        Toast.makeText(context, "Link copied", Toast.LENGTH_SHORT).show()
-                    },
-                )
-                DropdownMenuItem(
-                    text = { PageBarMenuText("Authenticate") },
-                    onClick = {
-                        menuOpen = false
-                        onAuthenticate()
-                    },
-                )
-                DropdownMenuItem(
-                    text = { PageBarMenuText("Close page") },
-                    onClick = {
-                        menuOpen = false
-                        onBack()
-                    },
+                Text(
+                    text = "⋮",
+                    color = c.mock.text,
+                    fontSize = 22.sp,
+                    fontFamily = Sans,
                 )
             }
         }
     }
-}
-
-@Composable
-private fun PageBarMenuText(text: String) {
-    val c = LocalPageColors.current
-    Text(
-        text = text,
-        color = c.mock.text,
-        fontSize = 13.sp,
-        fontFamily = Sans,
-    )
 }
 
 private data class PageTarget(val url: String, val bootstrap: Boolean)

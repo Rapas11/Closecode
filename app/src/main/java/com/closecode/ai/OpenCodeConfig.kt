@@ -354,6 +354,47 @@ object OpenCodeConfig {
         return runCatching { mcpPolicyStamp(configHome).createNewFile() }.isSuccess
     }
 
+    /**
+     * Removes the Build 112 experiment: per-request step caps and the disabled title agent.
+     *
+     * Build 112 wrote `agents.build.steps` and `agents.plan.steps` into the user's config.
+     * Reverting the app cannot undo a file that is already on the phone, so every start cleans
+     * it up. Only the fields that experiment added are touched; other agent settings stay.
+     */
+    fun removeStepCaps(configHome: File): Boolean {
+        val stamp = File(directory(configHome), ".closecode-step-cap-cleanup-1")
+        if (stamp.isFile) return true
+        val file = file(configHome)
+        if (!file.isFile) return true
+        val json = OpenCodeAiConfig.read(file) ?: return false
+        val agents = json.get("agents") as? JsonObject
+        var changed = false
+        if (agents != null) {
+            for (id in listOf("build", "plan")) {
+                val agent = agents.get(id) as? JsonObject ?: continue
+                if (agent.remove("steps") != null) changed = true
+            }
+            val title = agents.get("title") as? JsonObject
+            val titleDisabled = title?.get("disabled")?.let {
+                runCatching { it.asBoolean }.getOrNull()
+            } == true
+            if (title != null && titleDisabled) {
+                title.remove("disabled")
+                changed = true
+                if (title.size() == 0) agents.remove("title")
+            }
+            if (agents.size() == 0) {
+                json.remove("agents")
+                changed = true
+            }
+        }
+        if (changed && !OpenCodeAiConfig.save(file, json)) return false
+        runCatching {
+            File(directory(configHome), ".closecode-usage-policy-1").delete()
+        }
+        return runCatching { stamp.createNewFile() }.isSuccess
+    }
+
     private fun hasAction(rules: JsonArray, action: String): Boolean {
         for (index in 0 until rules.size()) {
             val rule = rules.get(index) as? JsonObject ?: continue

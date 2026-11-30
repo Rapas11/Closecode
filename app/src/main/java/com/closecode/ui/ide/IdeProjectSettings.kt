@@ -308,23 +308,23 @@ fun IdeProjectSettingsSheet(
             }
 
             if (projectRoot != null) {
-                // The build settings that make a project faster on a phone. A new project
-                // gets them from the start; this gives an existing one the same, without
-                // the user editing a file by hand.
-                SettingsGroup("Build speed") {
+                // The same Gradle settings this environment uses. A new project gets them
+                // from the start; this resets an existing one without the user editing a
+                // file by hand.
+                SettingsGroup("Build settings") {
                     var speedNote by remember(projectRoot) { mutableStateOf<String?>(null) }
                     SettingRow(
                         icon = "bolt",
                         tint = c.amber,
-                        title = "Speed up this project",
-                        sub = "Use every core, reuse finished builds, compile in one JVM",
+                        title = "Match this environment",
+                        sub = "Gradle 8.13 defaults, 2048 MB heap, no parallel overrides",
                         value = speedNote?.takeIf { it.isNotBlank() },
                         onClick = {
                             val result = com.closecode.control.SpeedCommand.apply(projectRoot)
                             speedNote = if (result.changed) {
-                                "Added"
+                                "Updated"
                             } else {
-                                "Already set"
+                                "Already matches"
                             }
                         },
                         showDivider = false,

@@ -119,6 +119,8 @@ private const val SoraHighlightLimit = 200_000
 private const val SoraHighlightDelayMs = 120L
 private const val SoraDiagnosticsLimit = 200_000
 private const val SoraDiagnosticsDelayMs = 250L
+private const val SoraGitMarksDelayMs = 650L
+private const val SoraGitMarksLimit = 240_000
 private const val SoraWindowPrefetchAbove = 200
 private const val SoraWindowPrefetchBelow = 400
 private const val SoraWindowRefreshMargin = 100
@@ -832,10 +834,15 @@ internal fun SoraIdeEditorArea(
             value = emptyMap()
             return@produceState
         }
-        delay(180)
+        delay(SoraGitMarksDelayMs)
+        val source = latestSource.get()
+        if (source.length > SoraGitMarksLimit) {
+            value = emptyMap()
+            return@produceState
+        }
         value = withContext(Dispatchers.Default) {
             val marks: Map<Int, GitChangeKind> =
-                GitService(root).bufferMarks(path, latestSource.get())
+                GitService(root).bufferMarks(path, source)
                     .getOrElse { emptyMap() }
             marks.mapValues { (_, kind) -> GitMark.valueOf(kind.name) }
         }

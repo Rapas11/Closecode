@@ -28,25 +28,22 @@ class SetupKeepAliveService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
+    override fun onCreate() {
+        super.onCreate()
+        createChannel()
+    }
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == ACTION_STOP) {
-            stopSelf()
+        // A stop can arrive immediately after startForegroundService(). The foreground
+        // requirement still has to be satisfied before the service is allowed to stop.
+        if (!startForegroundCompat()) {
+            stopSelf(startId)
             return START_NOT_STICKY
         }
-        createChannel()
-        runCatching {
-            ServiceCompat.startForeground(
-                this,
-                NOTIFICATION_ID,
-                notification(),
-                if (Build.VERSION.SDK_INT >= 34) {
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
-                } else {
-                    0
-                },
-            )
-        }.onFailure {
-            DebugLog.crumb("SETUP", "foreground start refused: ${it.javaClass.simpleName}")
+        if (intent?.action == ACTION_STOP) {
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf(startId)
+            return START_NOT_STICKY
         }
         val power = getSystemService(PowerManager::class.java)
         wakeLock = runCatching {
@@ -57,6 +54,24 @@ class SetupKeepAliveService : Service() {
         }.getOrNull()
         return START_NOT_STICKY
     }
+
+    private fun startForegroundCompat(): Boolean = runCatching {
+        ServiceCompat.startForeground(
+            this,
+            NOTIFICATION_ID,
+            notification(),
+            if (Build.VERSION.SDK_INT >= 34) {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+            } else {
+                0
+            },
+        )
+    }.onFailure {
+        DebugLog.crumb(
+            "SETUP",
+            "foreground start refused: ${it.javaClass.simpleName}: ${it.message}",
+        )
+    }.isSuccess
 
     override fun onDestroy() {
         runCatching { wakeLock?.takeIf { it.isHeld }?.release() }

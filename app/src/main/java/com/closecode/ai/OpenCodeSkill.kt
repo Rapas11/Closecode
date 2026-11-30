@@ -12,7 +12,7 @@ import java.io.File
  */
 object OpenCodeSkill {
 
-    internal const val MARKER = "<!-- closecode:skill(b46) -->"
+    internal const val MARKER = "<!-- closecode:skill(b47) -->"
 
     fun directory(project: File): File = File(project, ".opencode/skills/closecode")
 

@@ -1,5 +1,6 @@
 package com.closecode.control
 
+import com.closecode.build.GradleUserProperties
 import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -8,63 +9,65 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 
-/**
- * Item 3 of the build-85 brief: the speed settings a new project gets, offered to the
- * projects that already exist — without the user editing a file by hand.
- */
 class SpeedCommandTest {
 
     @get:Rule
     val tmp = TemporaryFolder()
 
     @Test
-    fun theSpeedSettingsAreAddedToAnExistingProject() {
+    fun theEnvironmentSettingsAreAddedToAnExistingProject() {
         val project = tmp.newFolder("project")
         File(project, "gradle.properties").writeText(
-            "android.useAndroidX=true\n" +
-                "android.enableJetifier=true\n" +
-                "org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8\n",
+            "android.enableJetifier=true\n" +
+                "custom.line=kept\n",
         )
 
         val result = SpeedCommand.apply(project)
 
         val text = File(project, "gradle.properties").readText()
-        assertTrue(text.contains("org.gradle.parallel=true"))
-        assertTrue(text.contains("org.gradle.caching=true"))
-        assertTrue(text.contains("kotlin.compiler.execution.strategy=in-process"))
-        // Everything else is left exactly as it was.
-        assertTrue(text.contains("android.useAndroidX=true"))
-        assertTrue(text.contains("org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8"))
-        // The deprecated line is reported, not removed behind the user's back.
+        assertTrue(text.contains("${GradleUserProperties.ANDROIDX_KEY}=true"))
+        assertTrue(
+            text.contains(
+                "${GradleUserProperties.JVMARGS_KEY}=${GradleUserProperties.JVMARGS_VALUE}",
+            ),
+        )
+        assertTrue(text.contains("custom.line=kept"))
         assertTrue(text.contains("android.enableJetifier=true"))
         assertTrue(result.jetifier)
-        assertEquals(3, result.added.size)
+        assertEquals(2, result.added.size)
     }
 
     @Test
-    fun anOldValueIsReplacedRatherThanDuplicated() {
+    fun oldSpeedKeysAreRemovedAndReplacedWithTheEnvironmentSettings() {
         val project = tmp.newFolder("project-old")
         File(project, "gradle.properties").writeText(
             "org.gradle.parallel=false\n" +
                 "org.gradle.caching=false\n" +
-                "kotlin.compiler.execution.strategy=daemon\n",
+                "kotlin.compiler.execution.strategy=daemon\n" +
+                "keep.me=true\n",
         )
 
-        SpeedCommand.apply(project)
+        val result = SpeedCommand.apply(project)
 
         val lines = File(project, "gradle.properties").readLines()
-        assertEquals(1, lines.count { it.startsWith("org.gradle.parallel=") })
-        assertEquals(1, lines.count { it.startsWith("org.gradle.caching=") })
-        assertEquals(1, lines.count { it.startsWith("kotlin.compiler.execution.strategy=") })
-        assertTrue(lines.contains("org.gradle.parallel=true"))
-        assertTrue(lines.contains("kotlin.compiler.execution.strategy=in-process"))
+        assertFalse(lines.any { it.startsWith("org.gradle.parallel=") })
+        assertFalse(lines.any { it.startsWith("org.gradle.caching=") })
+        assertFalse(lines.any { it.startsWith("kotlin.compiler.execution.strategy=") })
+        assertTrue(lines.any { it == "${GradleUserProperties.ANDROIDX_KEY}=true" })
+        assertTrue(
+            lines.any {
+                it == "${GradleUserProperties.JVMARGS_KEY}=${GradleUserProperties.JVMARGS_VALUE}"
+            },
+        )
+        assertTrue(lines.any { it == "keep.me=true" })
+        assertEquals(3, result.removed.size)
     }
 
     @Test
-    fun aProjectThatAlreadyHasThemIsNotChanged() {
+    fun aProjectThatAlreadyMatchesIsNotChanged() {
         val project = tmp.newFolder("project-fast")
         File(project, "gradle.properties").writeText(
-            SpeedCommand.SPEED_SETTINGS.joinToString("\n") { "${it.first}=${it.second}" } + "\n",
+            SpeedCommand.ENVIRONMENT_SETTINGS.joinToString("\n") { "${it.first}=${it.second}" } + "\n",
         )
         val before = File(project, "gradle.properties").readText()
 
@@ -96,8 +99,12 @@ class SpeedCommandTest {
 
         assertTrue(result.changed)
         val text = File(project, "gradle.properties").readText()
-        assertTrue(text.contains("org.gradle.parallel=true"))
-        assertTrue(text.contains("org.gradle.caching=true"))
-        assertTrue(text.contains("kotlin.compiler.execution.strategy=in-process"))
+        assertTrue(text.contains("${GradleUserProperties.ANDROIDX_KEY}=true"))
+        assertTrue(
+            text.contains(
+                "${GradleUserProperties.JVMARGS_KEY}=${GradleUserProperties.JVMARGS_VALUE}",
+            ),
+        )
+        assertFalse(text.contains("org.gradle.parallel="))
     }
 }

@@ -2,6 +2,8 @@ package com.closecode.device
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.graphics.Bitmap
 import android.graphics.Path
 import android.graphics.Rect
@@ -10,6 +12,7 @@ import android.os.Bundle
 import android.view.Display
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
 import java.util.Locale
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.withTimeout
@@ -62,16 +65,22 @@ class CloseCodeAccessibilityService : AccessibilityService() {
     }
 
     fun text(value: String): Boolean {
-        val node = activeRoot()
-            ?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
-            ?: return false
-        val arguments = Bundle().apply {
-            putCharSequence(
-                AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,
-                value,
-            )
+        val roots = inputRoots()
+        for (root in roots) {
+            val focused = runCatching {
+                root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+            }.getOrNull()
+            if (focused != null && setText(focused, value)) return true
         }
-        return node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, arguments)
+        for (root in roots) {
+            val focusedEditable = findEditable(root, focusedOnly = true)
+            if (focusedEditable != null && setText(focusedEditable, value)) return true
+        }
+        for (root in roots) {
+            val editable = findOnlyEditable(root) ?: continue
+            if (setText(editable, value)) return true
+        }
+        return false
     }
 
     fun key(name: String): Boolean {
@@ -81,6 +90,7 @@ class CloseCodeAccessibilityService : AccessibilityService() {
             "recents", "recent" -> GLOBAL_ACTION_RECENTS
             "notifications", "notification" -> GLOBAL_ACTION_NOTIFICATIONS
             "quick", "settings" -> GLOBAL_ACTION_QUICK_SETTINGS
+            "enter", "ime-enter", "done", "go", "search" -> return imeEnter()
             else -> return false
         }
         return performGlobalAction(action)
@@ -252,12 +262,131 @@ class CloseCodeAccessibilityService : AccessibilityService() {
      * used to miss the dialog the agent was trying to tap.
      */
     private fun activeRoot(): AccessibilityNodeInfo? {
-        val fromWindows = runCatching {
-            windows.firstOrNull { it.isActive }?.root
-                ?: windows.firstOrNull { it.root != null }?.root
-        }.getOrNull()
+        val candidates = runCatching {
+            windows.orEmpty().filter {
+                it.type != AccessibilityWindowInfo.TYPE_INPUT_METHOD
+            }
+        }.getOrDefault(emptyList())
+        val fromWindows = (candidates.firstOrNull { it.isActive }
+            ?: candidates.firstOrNull { it.root != null })?.root
         return fromWindows ?: rootInActiveWindow
     }
+
+    /**
+     * Input focus lives in the app window, not in the IME window that is also active while a
+     * keyboard is showing. Prefer app/dialog windows and only fall back to rootInActiveWindow.
+     */
+    private fun inputRoots(): List<AccessibilityNodeInfo> {
+        val roots = runCatching {
+            windows.orEmpty()
+                .filter { it.type != AccessibilityWindowInfo.TYPE_INPUT_METHOD }
+                .sortedByDescending { if (it.isActive) 1 else 0 }
+                .mapNotNull { it.root }
+        }.getOrDefault(emptyList())
+        return roots.ifEmpty { listOfNotNull(rootInActiveWindow) }
+    }
+
+    private fun setText(node: AccessibilityNodeInfo, value: String): Boolean {
+        if (!node.isFocused) runCatching { node.performAction(AccessibilityNodeInfo.ACTION_FOCUS) }
+        val arguments = Bundle().apply {
+            putCharSequence(
+                AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,
+                value,
+            )
+        }
+        if (runCatching {
+                node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, arguments)
+            }.getOrDefault(false)
+        ) {
+            return true
+        }
+        return paste(node, value)
+    }
+
+    /**
+     * Chrome's WebView fields often expose a node but reject ACTION_SET_TEXT. The standard
+     * fallback is to put the text on the clipboard and ask the focused node to paste. Android
+     * blocks clipboard writes for background apps, so only paste when the write actually
+     * round-trips; otherwise leave the original text alone and report failure.
+     */
+    private fun paste(node: AccessibilityNodeInfo, value: String): Boolean {
+        val manager = getSystemService(ClipboardManager::class.java) ?: return false
+        val clip = ClipData.newPlainText("CloseCode", value)
+        if (runCatching { manager.setPrimaryClip(clip) }.isFailure) return false
+        val readBack = runCatching {
+            manager.primaryClip?.getItemAt(0)?.text?.toString()
+        }.getOrNull()
+        if (readBack != value) return false
+        if (!node.isFocused) runCatching { node.performAction(AccessibilityNodeInfo.ACTION_FOCUS) }
+        val length = node.text?.length ?: 0
+        if (length > 0) {
+            val selection = Bundle().apply {
+                putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, 0)
+                putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, length)
+            }
+            runCatching {
+                node.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, selection)
+            }
+        }
+        return runCatching {
+            node.performAction(AccessibilityNodeInfo.ACTION_PASTE)
+        }.getOrDefault(false)
+    }
+
+    private fun imeEnter(): Boolean {
+        for (root in inputRoots()) {
+            val node = runCatching {
+                root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+            }.getOrNull() ?: continue
+            if (!node.isFocused) {
+                runCatching { node.performAction(AccessibilityNodeInfo.ACTION_FOCUS) }
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+                runCatching {
+                    node.performAction(
+                        AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id,
+                    )
+                }.getOrDefault(false)
+            ) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private fun findEditable(
+        node: AccessibilityNodeInfo?,
+        focusedOnly: Boolean,
+    ): AccessibilityNodeInfo? {
+        if (node == null) return null
+        if (looksEditable(node) && node.isVisibleToUser && (!focusedOnly || node.isFocused)) {
+            return node
+        }
+        for (index in 0 until node.childCount) {
+            val child = node.getChild(index) ?: continue
+            val found = findEditable(child, focusedOnly)
+            if (found != null) return found
+        }
+        return null
+    }
+
+    private fun findOnlyEditable(root: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+        val found = ArrayList<AccessibilityNodeInfo>(2)
+        fun visit(node: AccessibilityNodeInfo) {
+            if (found.size >= 2) return
+            if (looksEditable(node) && node.isVisibleToUser) found.add(node)
+            for (index in 0 until node.childCount) {
+                val child = node.getChild(index) ?: continue
+                visit(child)
+                if (found.size >= 2) return
+            }
+        }
+        visit(root)
+        return found.singleOrNull()
+    }
+
+    private fun looksEditable(node: AccessibilityNodeInfo): Boolean =
+        node.isEditable || node.className?.toString()?.contains("EditText", ignoreCase = true) == true
 
     private fun findScrollable(node: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
         if (node == null) return null

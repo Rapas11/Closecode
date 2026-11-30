@@ -29,9 +29,16 @@ object DeviceTools {
 
     private const val DEFAULT_APK = "build/outputs/apk/debug/app-debug.apk"
     private const val FOREGROUND_TIMEOUT_MS = 2_000L
-    private const val FOREGROUND_POLL_MS = 100L
+    private const val FOREGROUND_POLL_MS = 200L
     private const val INPUT_FOREGROUND_TIMEOUT_MS = 500L
     private const val TAP_RETRY_DELAY_MS = 150L
+    private val systemForegroundPackages = setOf(
+        "com.android.systemui",
+        "com.google.android.permissioncontroller",
+        "com.android.permissioncontroller",
+        "com.android.packageinstaller",
+        "com.google.android.packageinstaller",
+    )
 
     /**
      * Installs an APK.
@@ -250,9 +257,14 @@ object DeviceTools {
         } else {
             service.foregroundPackage()
         }
-        if (expected != null && foreground != expected && action == "tap" && context != null) {
-            val launch = launch(context, null, expected)
-            if (launch.get("ok")?.asBoolean == true) {
+        // Any UI action can open the project app when it is not already in front. Waiting,
+        // dumping and scrolling used to fail with wrong_package unless the caller launched it
+        // first, which made a navigation script stop halfway.
+        if (expected != null && foreground != expected && context != null &&
+            action != "launch" && action != "open"
+        ) {
+            val launched = launch(context, null, expected)
+            if (launched.get("ok")?.asBoolean == true) {
                 foreground = awaitForeground(
                     timeoutMs = FOREGROUND_TIMEOUT_MS,
                     expected = expected,
@@ -261,7 +273,9 @@ object DeviceTools {
                 )
             }
         }
-        if (expected != null && foreground != expected) {
+        if (expected != null && foreground != expected &&
+            action != "launch" && action != "open"
+        ) {
             return error(
                 "$expected is not in the foreground (currently ${foreground?.ifBlank { "unknown" } ?: "unknown"}).",
             ).apply {
@@ -589,7 +603,40 @@ object DeviceTools {
         }.getOrElse { error("Export failed: ${it.message ?: it.javaClass.simpleName}") }
     }
 
-    fun screenshot(context: Context, project: File, argument: String?): JsonObject {
+    fun screenshot(
+        context: Context,
+        project: File,
+        argument: String?,
+        expectedPackage: String? = null,
+    ): JsonObject {
+        val expected = expectedPackage?.takeIf { it.isNotBlank() }
+        if (expected != null) {
+            val service = CloseCodeAccessibilityService.current()
+                ?: return error("Accessibility is needed to verify the selected app before a screenshot.")
+                    .apply { addProperty("needsAccessibility", true) }
+            var foreground = service.foregroundPackage()
+            if (foreground != expected && foreground !in systemForegroundPackages) {
+                val launched = launch(context, null, expected)
+                if (launched.get("ok")?.asBoolean == true) {
+                    foreground = awaitForeground(
+                        timeoutMs = 15_000,
+                        expected = expected,
+                        pollMs = 250,
+                        foreground = { service.foregroundPackage() },
+                    )
+                }
+            }
+            if (foreground != expected && foreground !in systemForegroundPackages) {
+                return error(
+                    "$expected is not in the foreground (currently ${foreground?.ifBlank { "unknown" } ?: "unknown"}).",
+                ).apply {
+                    addProperty("code", "wrong_package")
+                    addProperty("expected", expected)
+                    addProperty("foreground", foreground.orEmpty())
+                    addProperty("remedy", "CloseCode opened the selected app but it did not come to the front. Try again.")
+                }
+            }
+        }
         // Captures are private and short-lived. The project argument is kept for the bridge's
         // signature, but the image never goes into the project or its Git history.
         val output = ScreenshotStore.newFile(context)
@@ -606,12 +653,41 @@ object DeviceTools {
         }
     }
 
-    fun input(arguments: List<String>): JsonObject {
+    fun input(
+        arguments: List<String>,
+        expectedPackage: String? = null,
+        context: Context? = null,
+    ): JsonObject {
         val action = arguments.firstOrNull()?.lowercase(Locale.US)
             ?: return error("Use: input tap|swipe|text|key ...")
         val service = CloseCodeAccessibilityService.current()
             ?: return error("Enable CloseCode in Settings > Accessibility, then try again.")
                 .apply { addProperty("needsAccessibility", true) }
+        val expected = expectedPackage?.takeIf { it.isNotBlank() }
+        if (expected != null && action in setOf("tap", "swipe", "longpress", "long-press", "text")) {
+            var foreground = service.foregroundPackage()
+            if (foreground != expected && foreground !in systemForegroundPackages && context != null) {
+                val launched = launch(context, null, expected)
+                if (launched.get("ok")?.asBoolean == true) {
+                    foreground = awaitForeground(
+                        timeoutMs = 15_000,
+                        expected = expected,
+                        pollMs = 250,
+                        foreground = { service.foregroundPackage() },
+                    )
+                }
+            }
+            if (foreground != expected && foreground !in systemForegroundPackages) {
+                return error(
+                    "$expected is not in the foreground (currently ${foreground?.ifBlank { "unknown" } ?: "unknown"}).",
+                ).apply {
+                    addProperty("code", "wrong_package")
+                    addProperty("expected", expected)
+                    addProperty("foreground", foreground.orEmpty())
+                    addProperty("remedy", "CloseCode opened the selected app but it did not come to the front. Try again.")
+                }
+            }
+        }
         AutomationStatus.begin("input $action")
         return try {
             when (action) {
@@ -629,7 +705,8 @@ object DeviceTools {
                 val result = runBlocking {
                     tapWithRetry(
                         find = {
-                            if (service.foregroundPackage().isNullOrBlank()) null else Unit
+                            val current = service.foregroundPackage()
+                            if (expected == null || current == expected || current in systemForegroundPackages) Unit else null
                         },
                         tap = { service.tap(x, y) },
                         retryDelayMs = TAP_RETRY_DELAY_MS,

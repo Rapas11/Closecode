@@ -1,28 +1,21 @@
 package com.closecode.control
 
+import com.closecode.build.GradleUserProperties
 import com.google.gson.JsonObject
 import java.io.File
 
 /**
- * `closecode speed`: the build settings that make a project faster on a phone.
+ * `closecode speed`: put a project back on the same build settings this repository uses.
  *
- * A new project gets these from the start. An existing one can be given them here, so the
- * user does not have to edit a file by hand — which is the whole point: the app owns the
- * setup, the AI never has to patch a project.
- *
- * | Setting | Why |
- * |---|---|
- * | `org.gradle.parallel=true` | a phone has several cores, and Gradle uses one by default |
- * | `org.gradle.caching=true` | an unchanged module is reused instead of compiled again |
- * | `kotlin.compiler.execution.strategy=in-process` | the Kotlin compiler runs inside the Gradle daemon instead of starting a second JVM, which on a phone is also the "Could not connect to Kotlin compile daemon" failure |
+ * New projects get these from the start. An existing one can be reset here, and the old
+ * Build 99 phone overrides are removed instead of being carried forward.
  */
 object SpeedCommand {
 
-    /** The settings a fast build needs. */
-    val SPEED_SETTINGS: List<Pair<String, String>> = listOf(
-        "org.gradle.parallel" to "true",
-        "org.gradle.caching" to "true",
-        "kotlin.compiler.execution.strategy" to "in-process",
+    /** The settings the environment that builds CloseCode itself uses. */
+    val ENVIRONMENT_SETTINGS: List<Pair<String, String>> = listOf(
+        GradleUserProperties.ANDROIDX_KEY to "true",
+        GradleUserProperties.JVMARGS_KEY to GradleUserProperties.JVMARGS_VALUE,
     )
 
     /** Deprecated: it rewrites old support-library dependencies on every build. */
@@ -39,7 +32,8 @@ object SpeedCommand {
     }
 
     /**
-     * Adds the speed settings to the project's `gradle.properties`.
+     * Writes the environment settings to the project's `gradle.properties` and removes the
+     * old phone speed overrides.
      *
      * Every other line in the file is kept exactly as it is. The deprecated Jetifier line is
      * only removed when the user asks for it: a project that still uses the old support
@@ -57,7 +51,13 @@ object SpeedCommand {
         val removed = mutableListOf<String>()
         val lines = existing.toMutableList()
 
-        for ((key, value) in SPEED_SETTINGS) {
+        GradleUserProperties.LEGACY_SPEED_KEYS.forEach { key ->
+            val before = lines.size
+            lines.removeAll { it.trimStart().startsWith("$key=") }
+            if (lines.size != before) removed += key
+        }
+
+        for ((key, value) in ENVIRONMENT_SETTINGS) {
             val wanted = "$key=$value"
             val index = lines.indexOfFirst { it.trimStart().startsWith("$key=") }
             if (index < 0) {
@@ -96,16 +96,21 @@ object SpeedCommand {
         addProperty(
             "message",
             when {
-                !result.changed -> "This project already has the fast build settings."
-                else -> "The fast build settings were added to ${result.path}."
+                !result.changed -> "This project already matches the environment build settings."
+                else -> "The environment build settings were applied to ${result.path}."
             },
         )
-        if (result.jetifier) {
-            addProperty(
-                "note",
-                "$JETIFIER is deprecated and slows every build. " +
-                    "Run closecode speed --drop-jetifier to remove it.",
-            )
+        val notes = buildList {
+            if (result.removed.isNotEmpty()) {
+                add("Removed old phone speed overrides: ${result.removed.joinToString()}.")
+            }
+            if (result.jetifier) {
+                add(
+                    "$JETIFIER is deprecated and slows every build. " +
+                        "Run closecode speed --drop-jetifier to remove it.",
+                )
+            }
         }
+        if (notes.isNotEmpty()) addProperty("note", notes.joinToString(" "))
     }
 }

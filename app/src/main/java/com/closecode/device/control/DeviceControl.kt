@@ -431,13 +431,41 @@ internal object DeviceControl {
         })
     }
 
+    internal fun clipboardText(arguments: List<String>): String? {
+        val action = arguments.firstOrNull()?.lowercase(Locale.US)
+        return when (action) {
+            null, "get", "read" -> null
+            "set", "write" -> arguments.drop(1).joinToString(" ").takeIf { it.isNotBlank() }
+            else -> arguments.joinToString(" ").takeIf { it.isNotBlank() }
+        }
+    }
+
     private fun clipboard(context: Context, out: JsonObject, arguments: List<String>) {
         val manager = context.getSystemService(ClipboardManager::class.java)
-        val text = arguments.joinToString(" ").takeIf { it.isNotBlank() }
-        if (text != null) manager?.setPrimaryClip(ClipData.newPlainText("CloseCode", text))
+        val text = clipboardText(arguments)
+        if (text != null) {
+            runCatching { manager?.setPrimaryClip(ClipData.newPlainText("CloseCode", text)) }
+        }
+        val current = runCatching {
+            manager?.primaryClip?.getItemAt(0)?.text?.toString()
+        }.getOrNull().orEmpty()
         out.add("clipboard", JsonObject().apply {
-            addProperty("text", runCatching { manager?.primaryClip?.getItemAt(0)?.text?.toString() }.getOrNull().orEmpty())
+            addProperty("text", current)
+            addProperty("available", manager != null)
+            if (text != null) addProperty("set", current == text)
         })
+        if (text != null && current != text) {
+            out.addProperty("ok", false)
+            out.addProperty("code", "clipboard_blocked")
+            out.addProperty(
+                "error",
+                "Android did not keep the clipboard text; clipboard writes are limited to the focused app.",
+            )
+            out.addProperty(
+                "remedy",
+                "Use closecode ui type or closecode input text for the focused field instead of clipboard paste.",
+            )
+        }
     }
 
     private fun sensors(context: Context, out: JsonObject) {

@@ -1,5 +1,6 @@
 package com.closecode.ui.project
 
+import com.closecode.control.SpeedCommand
 import com.closecode.lang.SourceEdits
 import java.io.File
 
@@ -10,9 +11,9 @@ import java.io.File
  * `androidx.compose.material3.Text`. Every project created before that was fixed still had
  * the file, and every one of them failed its first build with an error in a source file.
  *
- * The repair is deliberately small: it only ever **adds** an import that the source uses
- * and does not have, and only for projects CloseCode generated itself. A project the user
- * brought in is never touched.
+ * It also resets an old generated Gradle project to the environment build settings, so the
+ * Build 99 phone overrides do not survive. The repair only touches projects CloseCode
+ * generated itself; a project the user brought in is never touched.
  */
 object GeneratedProjectRepair {
 
@@ -27,11 +28,15 @@ object GeneratedProjectRepair {
     fun repair(projectDir: File, imported: Boolean): Int {
         // A project the user brought in is theirs; the app does not edit it.
         if (imported) return 0
+        var changed = 0
+        if (isGradleProject(projectDir)) {
+            val settings = SpeedCommand.apply(projectDir)
+            if (settings.changed) changed++
+        }
         val sources = projectDir.walkTopDown()
             .filter { it.isFile && it.extension == "kt" }
             .take(40)
             .toList()
-        var changed = 0
         sources.forEach { file ->
             val text = runCatching { file.readText() }.getOrNull() ?: return@forEach
             if (!text.contains("Text(")) return@forEach
@@ -51,4 +56,8 @@ object GeneratedProjectRepair {
         }
         return changed
     }
+
+    private fun isGradleProject(projectDir: File): Boolean =
+        listOf("build.gradle.kts", "build.gradle", "settings.gradle.kts", "settings.gradle")
+            .any { File(projectDir, it).isFile }
 }

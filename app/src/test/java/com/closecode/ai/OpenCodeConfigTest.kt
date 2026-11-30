@@ -69,6 +69,71 @@ class OpenCodeConfigTest {
     }
 
     @Test
+    fun theBuild112StepCapsAndTitleSwitchAreRemoved() {
+        val file = OpenCodeConfig.installOnce(configHome)!!
+        val stamp = File(
+            OpenCodeConfig.directory(configHome),
+            ".closecode-usage-policy-1",
+        ).apply { writeText("") }
+        file.writeText(
+            """
+            {
+              "agents": {
+                "build": { "steps": 20, "model": "x/y" },
+                "plan": { "steps": 12 },
+                "title": { "disabled": true },
+                "other": { "steps": 3 }
+              }
+            }
+            """.trimIndent(),
+        )
+
+        assertTrue(OpenCodeConfig.removeStepCaps(configHome))
+
+        val agents = OpenCodeAiConfig.read(file)!!.getAsJsonObject("agents")
+        assertFalse(agents.getAsJsonObject("build").has("steps"))
+        assertEquals("x/y", agents.getAsJsonObject("build").get("model").asString)
+        assertFalse(agents.getAsJsonObject("plan").has("steps"))
+        assertFalse(agents.has("title"))
+        assertTrue(agents.getAsJsonObject("other").has("steps"))
+        assertFalse(stamp.isFile)
+    }
+
+    @Test
+    fun theStepCapCleanupRunsOnceSoLaterSettingsStay() {
+        val file = OpenCodeConfig.installOnce(configHome)!!
+        file.writeText("""{"agents":{"build":{"steps":20}}}""")
+        assertTrue(OpenCodeConfig.removeStepCaps(configHome))
+
+        file.writeText("""{"agents":{"build":{"steps":8}}}""")
+        assertTrue(OpenCodeConfig.removeStepCaps(configHome))
+
+        assertEquals(
+            8,
+            OpenCodeAiConfig.read(file)!!
+                .getAsJsonObject("agents")
+                .getAsJsonObject("build")
+                .get("steps").asInt,
+        )
+    }
+
+    @Test
+    fun aTitleWithOtherSettingsKeepsThemWhenTheSwitchIsRemoved() {
+        val file = OpenCodeConfig.installOnce(configHome)!!
+        file.writeText(
+            """{"agents":{"title":{"disabled":true,"model":"x/y"}}}""",
+        )
+
+        assertTrue(OpenCodeConfig.removeStepCaps(configHome))
+
+        val title = OpenCodeAiConfig.read(file)!!
+            .getAsJsonObject("agents")
+            .getAsJsonObject("title")
+        assertFalse(title.has("disabled"))
+        assertEquals("x/y", title.get("model").asString)
+    }
+
+    @Test
     fun aBlockedDirectoryWritesNothing() {
         val blockedHome = Files.createTempDirectory("opencode-blocked").toFile()
         val config = File(blockedHome, "config").apply {

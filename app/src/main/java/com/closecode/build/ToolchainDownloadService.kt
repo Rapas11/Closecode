@@ -47,19 +47,26 @@ class ToolchainDownloadService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // Foreground before any early return: a cancel can arrive right after
+        // startForegroundService(), and stopping without startForeground() crashes.
+        if (!startForegroundCompat(notification(store.state.value))) {
+            stopSelf(startId)
+            return START_NOT_STICKY
+        }
         when (intent?.action) {
             ACTION_PAUSE -> {
                 store.pause()
-                stopSelf()
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf(startId)
                 return START_NOT_STICKY
             }
             ACTION_CANCEL -> {
                 store.cancel()
-                stopSelf()
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf(startId)
                 return START_NOT_STICKY
             }
         }
-        startForegroundCompat(notification(store.state.value))
         if (started) return START_NOT_STICKY
         started = true
         observing = scope.launch {
@@ -86,20 +93,21 @@ class ToolchainDownloadService : Service() {
         super.onDestroy()
     }
 
-    private fun startForegroundCompat(notification: Notification) {
-        runCatching {
-            ServiceCompat.startForeground(
-                this,
-                NOTIFICATION_ID,
-                notification,
-                if (Build.VERSION.SDK_INT >= 34) ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC else 0,
-            )
-        }.onFailure { error ->
-            // A foreground service that may not start must not take the download with it:
-            // the screen still watches the same store.
-            DebugLog.crumb("TOOLS", "foreground start refused: ${error.javaClass.simpleName}")
-        }
-    }
+    private fun startForegroundCompat(notification: Notification): Boolean = runCatching {
+        ServiceCompat.startForeground(
+            this,
+            NOTIFICATION_ID,
+            notification,
+            if (Build.VERSION.SDK_INT >= 34) ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC else 0,
+        )
+    }.onFailure { error ->
+        // A foreground service that may not start must not take the download with it:
+        // the screen still watches the same store.
+        DebugLog.crumb(
+            "TOOLS",
+            "foreground start refused: ${error.javaClass.simpleName}: ${error.message}",
+        )
+    }.isSuccess
 
     private fun notification(state: ToolchainState): Notification {
         val needsPermissionNote = if (!notificationsAllowed(this)) {

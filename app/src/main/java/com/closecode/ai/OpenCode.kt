@@ -478,11 +478,11 @@ object OpenCode {
                     // period is.
                     var silentSinceMs: Long? = null
                     while (currentCoroutineContext().isActive) {
-                        delay(1_000)
                         if (process?.isAlive != true) break
                         val now = SystemClock.elapsedRealtime()
                         if (probe(port, basicAuth) != null) {
                             silentSinceMs = null
+                            delay(3_000)
                         } else {
                             val since = silentSinceMs ?: now.also { silentSinceMs = it }
                             if (serverNeedsRestart(processAlive = true, silentForMs = now - since)) {
@@ -492,6 +492,7 @@ object OpenCode {
                                 )
                                 break
                             }
+                            delay(1_000)
                         }
                     }
                     if (!currentCoroutineContext().isActive) return
@@ -738,6 +739,9 @@ object OpenCode {
         OpenCodeConfig.ensureOpenToTheAgent(configHome)
         OpenCodeConfig.ensureShellPolicy(configHome)
         OpenCodeConfig.ensureMcpPolicy(configHome)
+        if (!OpenCodeConfig.removeStepCaps(configHome)) {
+            DebugLog.crumb("AICO", "step-cap cleanup failed")
+        }
         if (OpenCodeAgentMd.installGlobal(configHome) == null) {
             DebugLog.crumb("AICO", "global AGENTS.md not written")
         }

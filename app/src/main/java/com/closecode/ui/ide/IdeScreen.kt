@@ -276,12 +276,22 @@ internal fun IdeScreen(
     LaunchedEffect(slug, collapsedFolders) {
         kvStore.putString("collapsed_$projectId", collapsedFolders.joinToString(""))
     }
-    // Every project opens with every folder closed, so the first frame never walks or opens
-    // files the reader did not ask for.
+    // Folders start closed: on the first open of a project (no stored choice yet) every
+    // folder collapses once the tree loads, so the reader opens only what they need.
+    // The choice persists afterwards, so reopening a folder survives relaunches.
+    // Captured before the write-back above ever runs, so first-run detection survives it.
+    val hadStoredCollapsed = remember(slug) { kvStore.getString("collapsed_$projectId", null) != null }
     var collapsedSeeded by remember(slug) { mutableStateOf(false) }
     // Reopening restores the last session: open tabs, the active file, and each file's caret
     // and scroll. Entries use the unit separator like the collapsed set; a corrupt value parses
     // to nothing rather than to a tab that does not exist.
+    val restoredTabNames = remember(slug) {
+        kvStore.getString("restore_tabs_$projectId", null).orEmpty()
+            .split('\u001F').filter { it.isNotEmpty() }
+    }
+    val restoredActive = remember(slug) {
+        kvStore.getString("restore_active_$projectId", null)?.takeIf { it.isNotEmpty() }
+    }
     val restoredCaret = remember(slug) {
         kvStore.getString("restore_caret_$projectId", null).orEmpty()
             .split('').mapNotNull { entry ->
@@ -930,6 +940,36 @@ internal fun IdeScreen(
     // editor does. The editor owns its TextFieldValue, so this is the signal telling it to re-seed
     // from the buffer instead of silently keeping text the outline no longer matches.
     var sourceRevision by remember { mutableIntStateOf(0) }
+    // Restore the last session before the tree walk finishes. The editor only needs the saved
+    // paths and their text; the tree still fills the drawer in the background.
+    LaunchedEffect(slug) {
+        if (restoredTabNames.isEmpty() || tabs.isNotEmpty()) return@LaunchedEffect
+        val loaded = withContext(Dispatchers.IO) {
+            restoredTabNames.mapNotNull { path ->
+                val file = repository.entryFor(slug, path, isFolder = false)
+                if (file.kind == FileKind.Image) return@mapNotNull null
+                runCatching { repository.readFile(slug, path) }.getOrNull()
+                    ?.let { file to it }
+            }
+        }
+        if (loaded.isEmpty() || tabs.isNotEmpty()) return@LaunchedEffect
+        val sources = loaded.map { it.first }
+        tabs = sources
+        active = sources.firstOrNull { it.path == restoredActive }?.path
+            ?: sources.first().path
+        selectedPath = active
+        loaded.forEach { (file, text) ->
+            diskContents[file.path] = text
+            noteContent(file.path)
+            if (liveBuffers[file.path].isNullOrEmpty() && text.isNotEmpty()) {
+                liveBuffers.remove(file.path)
+            }
+        }
+        val live = liveBuffers[active]
+        if (live == null || (live.isEmpty() && diskContents[active]?.isNotEmpty() == true)) {
+            sourceRevision++
+        }
+    }
     // Where the next external rewrite should leave the caret. Only the add-a-block sheet sets a real
     // offset — it knows exactly which line it just wrote — and everything else resets it to -1 so
     // the editor falls back to the end of the file's code rather than to a stale position.
@@ -986,25 +1026,65 @@ internal fun IdeScreen(
     // tab is read here, not just the active one, so selecting a neighbour shows its own source
     // instead of the placeholder snippet. The walk and the reads run off the main thread; the state
     // they feed is written back on it, because `withContext` returns here.
+    LaunchedEffect(slug, diskTree) {
+        if (!collapsedSeeded && !hadStoredCollapsed && diskTree.isNotEmpty()) {
+            collapsedFolders = diskTree
+                .filter { it.kind == FileKind.Folder }
+                .map { it.path }.toSet()
+            collapsedSeeded = true
+        }
+    }
+    // The active file stays visible in the drawer even when folders start closed.
+    LaunchedEffect(active, diskTree) {
+        if (active.isEmpty() || diskTree.isEmpty()) return@LaunchedEffect
+        val ancestors = ancestorFoldersOf(active).toSet()
+        if (ancestors.any { it in collapsedFolders }) {
+            collapsedFolders = collapsedFolders - ancestors
+        }
+    }
     LaunchedEffect(slug, treeVersion, showGenerated) {
         if (diskTree.isEmpty()) treeLoading = true
         val files = withContext(Dispatchers.IO) {
             runCatching { repository.tree(slug, showGenerated) }.getOrDefault(emptyList())
         }
         diskTree = files
-        if (!collapsedSeeded && files.isNotEmpty()) {
-            collapsedFolders = files
-                .filter { it.kind == FileKind.Folder }
-                .map { it.path }.toSet()
-            collapsedSeeded = true
-        }
         treeLoading = false
         if (treeVersion != 0) return@LaunchedEffect
-        // No file is open when a project opens. Opening one is always the reader's choice,
-        // so the IDE does not read every restored tab before the first frame.
-        tabs = emptyList()
-        active = ""
-        selectedPath = null
+        if (tabs.isNotEmpty()) return@LaunchedEffect
+        // Reopening restores the last session when it still matches the tree; otherwise the
+        // first three files open as before. Paths that no longer exist are dropped silently;
+        // entries saved by older builds held names and simply match nothing.
+        val remembered = restoredTabNames.mapNotNull { path ->
+            files.firstOrNull { it.kind != FileKind.Folder && it.path == path }
+        }
+        val sources = if (remembered.isNotEmpty()) remembered
+        else files.filter { it.kind != FileKind.Folder }.take(3)
+        tabs = sources
+        active = sources.firstOrNull { it.path == restoredActive }?.path
+            ?: sources.firstOrNull()?.path.orEmpty()
+        selectedPath = active.ifEmpty { null }
+        val loaded = withContext(Dispatchers.IO) {
+            sources.mapNotNull { file ->
+                runCatching { repository.readFile(slug, file.path) }.getOrNull()
+                    ?.let { file.path to it }
+            }
+        }
+        loaded.forEach { (path, text) ->
+            diskContents[path] = text
+            noteContent(path)
+            // An empty buffer for a file that has text is the editor's opening seed, not an
+            // edit. Drop it so the reseed below can show the text that just arrived.
+            if (liveBuffers[path].isNullOrEmpty() && text.isNotEmpty()) liveBuffers.remove(path)
+        }
+        // The editor composes before this read lands and seeds from an empty buffer. If the
+        // reader has not typed into it, reseed now: otherwise the empty seed stays on screen,
+        // differs from the text that just arrived, and auto save writes the empty buffer over
+        // the file. A slow device makes that race wide enough to lose a real file. An empty
+        // live buffer counts as "not typed into": it is the seed, and must not win over disk.
+        val live = liveBuffers[active]
+        if (live == null || (live.isEmpty() && diskContents[active]?.isNotEmpty() == true)) {
+            sourceRevision++
+        }
     }
 
     val activeFile = tabs.firstOrNull { it.path == active }
@@ -3668,9 +3748,16 @@ internal fun IdeScreen(
                 basicAuth = openCode.basicAuth,
                 generation = openCode.generation,
                 onBack = { openCodeChat = false },
-                onAuthenticate = {
-                    openCodeChat = false
-                    authenticateOpenCode()
+                onChooseTarget = {
+                    val record = repository.find(slug)
+                    if (record != null) {
+                        com.closecode.device.control.AutomationTargets.showPicker(
+                            context,
+                            projectId,
+                            projectName,
+                            repository.packageOf(record),
+                        )
+                    }
                 },
             )
         }

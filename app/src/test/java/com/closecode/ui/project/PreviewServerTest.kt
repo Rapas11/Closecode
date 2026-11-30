@@ -1,7 +1,12 @@
 package com.closecode.ui.project
 
+import java.io.ByteArrayInputStream
 import java.io.File
+import java.io.InputStream
+import java.io.OutputStream
 import java.net.HttpURLConnection
+import java.net.Socket
+import java.net.SocketException
 import java.net.URL
 import java.nio.file.Files
 import org.junit.Assert.assertEquals
@@ -65,6 +70,26 @@ class PreviewServerTest {
         } finally {
             server.stop()
         }
+    }
+
+    @Test
+    fun aClientThatVanishesMidResponseDoesNotEscape() {
+        val server = PreviewServer(projectRoot())
+        val socket = object : Socket() {
+            override fun getInputStream(): InputStream =
+                ByteArrayInputStream("GET /index.html HTTP/1.1\r\nHost: localhost\r\n\r\n".toByteArray())
+
+            override fun getOutputStream(): OutputStream = object : OutputStream() {
+                override fun write(b: Int) = throw SocketException("Broken pipe")
+                override fun write(b: ByteArray) = throw SocketException("Broken pipe")
+                override fun write(b: ByteArray, off: Int, len: Int) = throw SocketException("Broken pipe")
+            }
+
+            override fun setSoTimeout(timeout: Int) = Unit
+            override fun close() = Unit
+        }
+
+        server.handle(socket)
     }
 
     @Test

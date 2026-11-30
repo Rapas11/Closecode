@@ -64,6 +64,20 @@ class OpenCodePromptTest {
     }
 
     @Test
+    fun creatingPreviewingAndSpeedingUpNeedNoExtraGrants() {
+        val rules = OpenCodePrompt.phoneRules()
+        val catalogue = OpenCodePrompt.commandCatalogue()
+
+        assertTrue(rules.contains("never needs `shell` or"))
+        assertTrue(rules.contains("`shell` is only for"))
+        assertTrue(rules.contains("`ui-automation` is only for"))
+        assertTrue(rules.contains("no separate browser or \"globe\" step"))
+        assertTrue(catalogue.contains("`closecode init"))
+        assertTrue(catalogue.contains("`closecode speed"))
+        assertTrue(catalogue.contains("`closecode preview"))
+    }
+
+    @Test
     fun theCatalogueTeachesRequestNotGrantForConsent() {
         val text = OpenCodePrompt.commandCatalogue()
 

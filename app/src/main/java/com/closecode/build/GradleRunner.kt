@@ -113,7 +113,6 @@ object GradlePlan {
         toolchain.aapt2?.let {
             command += "-Pandroid.aapt2FromMavenOverride=${it.absolutePath}"
         }
-        command += options.gradleProperties()
         command += task
         val path = buildList {
             toolchain.native?.let { add(it.bin.absolutePath) }
@@ -196,8 +195,11 @@ object GradlePlan {
     }
 
     fun findAnyApk(projectDir: File): File? =
-        File(projectDir, "app/build/outputs/apk")
-            .walkTopDown()
+        listOf(
+            File(projectDir, "app/build/outputs/apk"),
+            File(projectDir, "build/outputs/apk"),
+        ).asSequence()
+            .flatMap { it.walkTopDown() }
             .filter { it.isFile && it.extension == "apk" }
             .maxByOrNull { it.lastModified() }
 

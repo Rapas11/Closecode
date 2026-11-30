@@ -105,6 +105,10 @@ object JobManager {
             processes[id] = process
             writers[id] = writer
         }
+        persist(context)
+        // Start the keep-alive before the waiter can finish, so a very short job cannot
+        // enqueue its stop ahead of the foreground start.
+        JobKeepAliveService.start(context)
         Thread({
             runCatching {
                 process.inputStream.bufferedReader().useLines { lines ->
@@ -133,8 +137,6 @@ object JobManager {
                 if (runningCountLocked() == 0) JobKeepAliveService.stop(context)
             }
         }, "closecode-job-wait-$id").apply { isDaemon = true; start() }
-        persist(context)
-        JobKeepAliveService.start(context)
         return info
     }
 

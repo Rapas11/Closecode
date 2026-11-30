@@ -121,16 +121,37 @@ internal object OpenCodePrompt {
           installation; a project's own `./gradlew` is never replaced.
         - When a build, check or the app's logcat shows an error, read it, fix the sources, and
           run the command again yourself until it passes. Do that without asking.
-        - Only inspect and drive the app you just built. Do not tap system dialogs or other
-          apps. Android still shows its own install and uninstall confirmations; if `run` or
-          `apps uninstall` says `needsUser`, ask the user to confirm and then run `closecode app`.
+        - You may inspect and drive the app this project builds. Do not drive unrelated apps or
+          tap system dialogs; Android still shows its own install and uninstall confirmations,
+          and if `run` or `apps uninstall` says `needsUser`, ask the user to confirm and then
+          run `closecode app`.
+        - Each project has one user-selected target app. UI, input, screenshot and test-ui
+          commands use that app, not whatever happens to be in the foreground. If a command
+          answers `needs_target_app`, stop and tell the user to choose the app in CloseCode.
+          Never guess a package, pass a different one, or try to bypass the picker.
+        - `closecode ui` and `closecode input` launch the selected app and wait for it when it
+          is not in front. Use `closecode ui back`, `home`, `recents`, `notifications`, `swipe`,
+          `longpress`, `scroll left|right`, `type` and `apps launch` to move around it. Every
+          tap retries, re-finds the node and reports the `foreground` package, so read that
+          instead of guessing what is on screen. `--package` must match the selected app.
+        - `closecode screenshot` opens the selected app and verifies it is in front before
+          capturing. If it cannot verify the app, it returns `wrong_package` or
+          `needsAccessibility`; do not retry with a screenshot of another app.
         - On this phone the user only talks to you. Routine build, check and fix commands run
           by themselves. Installing, launching or testing the app asks first, and so do
           destructive shell work and access outside the project; wait for the user's answer
           instead of trying to bypass it.
-        - When a command answers `needs_consent` or `needs_permission`, ask the user to allow it
-          in CloseCode → Settings → Agent permissions (or on the system screen the command names)
-          and run the command again. Never try to work around a missing grant.
+        - When a command answers `needs_consent`, `needs_permission` or `needs_target_app`,
+          ask the user to allow or choose it in CloseCode (or on the system screen the command
+          names) and run the command again. Never try to work around a missing grant or a target
+          selection.
+        - Creating, building, previewing or configuring a project never needs `shell` or
+          `ui-automation`. Use `closecode init`, `closecode build`, `closecode preview` and
+          `closecode speed`; do not ask for those grants for that work. `shell` is only for
+          `closecode exec`, and `ui-automation` is only for driving the selected project app.
+        - Do not hand-create a package in a shell. `closecode init` creates the project and
+          its package, and `closecode preview` opens the result in CloseCode's in-app WebView;
+          there is no separate browser or "globe" step.
         - Do not send project data, logs or files to external services unless the user asks.
         - When the app itself misbehaves, tell the user to open CloseCode → AI → Server log;
           the file lives at `files/opencode/logs/server.log` in the app's private storage.
@@ -155,10 +176,14 @@ internal object OpenCodePrompt {
           runs the project's own Gradle checks.
 
         - `closecode build` — a debug APK with the phone's engine; add `--release` for release.
+          The APK is a build output under `app/build/outputs/apk`. Get its path from
+          `closecode describe`; do not copy the APK into the project.
         - `closecode clean [--gradle-caches|--sdk]` — delete build output, Gradle dependency
           caches, or the downloaded SDK.
         - `closecode init --template android-compose|web-vite|web-static|python-fastapi|python-cli|node-express [name] [--install]`
-          — create a project.
+          — create a project and its package; no shell is needed.
+        - `closecode speed [--drop-jetifier]` — reset the project's Gradle settings to match this
+          environment. It needs no shell or UI automation.
         - `closecode setup --gradle` — install Full Gradle, the SDK and build-tools.
         - `closecode setup --media` installs ffmpeg/sqlite/imagemagick; on-demand language
           packs are `--go`, `--rust`, `--dart`, `--php`, `--ruby`, `--deno`, `--bun`.
@@ -179,7 +204,9 @@ internal object OpenCodePrompt {
 
         ### Run, test and drive the app
 
-        - `closecode run` — build, install, launch, and wait until the app is in front.
+        - `closecode run` — build, install, launch, and wait until the app is in front. If no
+          target app has been chosen yet, it installs, then answers `needs_target_app` instead
+          of opening the app.
         - `closecode install`, `closecode launch` — put the APK on this phone, then open it.
         - `closecode app`, `closecode stop`, `closecode restart` — inspect, stop or relaunch it.
         - `closecode logcat`, `closecode screenshot` — the installed app's log, and its screen.
@@ -187,9 +214,12 @@ internal object OpenCodePrompt {
           control. `uninstall --yes` opens Android's confirmation and answers `needs_user`
           until the user confirms.
         - `closecode ui dump|tap|longpress|type|scroll|swipe|back|home|recents|notifications|wait|assert --package PKG`
-          — drive any app (defaults to this project). Taps wait for the app, retry, and report
-          `foreground`, `attempts` and the matched `node`.
-        - `closecode input tap|swipe|longpress|text|key` — raw touch, typing and keys.
+          — drive the project app (defaults to it and launches it when needed). Taps wait for
+          the app, retry, and report `foreground`, `attempts`, the matched `node`, and the
+          topmost window so dialogs are not missed. `scroll` also takes `left` and `right`;
+          `tap` and `longpress` accept `--x/--y` when no node matches.
+        - `closecode input tap|swipe|longpress|text|key` — raw touch, typing and keys for the
+          same app.
         - `closecode test-ui script.json` — run a multi-app step script (launch → wait → tap → assert).
         - `closecode accessibility status|enable` — the service that drives other UI.
         - `closecode intent open|start|broadcast|share` — start activities, deep links, broadcasts and shares.
