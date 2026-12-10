@@ -10,7 +10,7 @@ import java.io.File
 object AndroidProjectFiles {
 
     const val GRADLEW = "#!/system/bin/sh\n" +
-        "# CloseCode shim v2: delegate to the Gradle installed in Settings.\n" +
+        "# Phone Gradle shim v3: delegate to the Gradle installed in Settings.\n" +
         "GRADLE_BIN=\"\$CLOSECODE_GRADLE\"\n" +
         "if [ -z \"\$GRADLE_BIN\" ] || [ ! -x \"\$GRADLE_BIN\" ]; then\n" +
         "  GRADLE_BIN=\$(command -v gradle 2>/dev/null)\n" +
@@ -65,38 +65,10 @@ object AndroidProjectFiles {
         "    fi\n" +
         "  done\n" +
         "fi\n" +
-        "CLOSECODE_CLI=\"\$FILES_DIR/opencode/bin/closecode\"\n" +
-        "if [ ! -x \"\$CLOSECODE_CLI\" ]; then\n" +
-        "  CLOSECODE_CLI=\$(command -v closecode 2>/dev/null)\n" +
-        "fi\n" +
-        "if [ -n \"\$CLOSECODE_CLI\" ]; then\n" +
-        "  # A build that starts while the toolchain is being changed fails in a way the\n" +
-        "  # user cannot act on, so the build says what is really happening.\n" +
-        "  STATUS=\$(\"\$CLOSECODE_CLI\" toolchain status --json 2>/dev/null)\n" +
-        "  case \"\$STATUS\" in\n" +
-        "    *'\"installing\":true'*)\n" +
-        "      echo 'closecode: an install is running right now, so the toolchain is not ready. Wait for it to finish and run the build again.' >&2\n" +
-        "      exit 1\n" +
-        "      ;;\n" +
-        "  esac\n" +
-        "  # The build-tools this project asks for have to exist before Gradle starts, or\n" +
-        "  # AGP fetches that revision itself — and Google's package holds x86-64 binaries\n" +
-        "  # that cannot run on this phone.\n" +
-        "  \"\$CLOSECODE_CLI\" ensure-build-tools >/dev/null 2>&1 || true\n" +
-        "fi\n" +
-        "\"\$GRADLE_BIN\" \"\$@\"\n" +
-        "GRADLE_CODE=\$?\n" +
-        "if [ \"\$GRADLE_CODE\" -eq 0 ] && [ -n \"\$CLOSECODE_CLI\" ]; then\n" +
-        "  find \"\$PWD\" -maxdepth 8 -path \"*/build/outputs/apk/*/*.apk\" -print 2>/dev/null \\\n" +
-        "  | while IFS= read -r APK; do\n" +
-        "    [ -f \"\$APK\" ] || continue\n" +
-        "    \"\$CLOSECODE_CLI\" sign-apk \"\$APK\" >/dev/null 2>&1 || \\\n" +
-        "      printf 'closecode: %s could not be signed with the CloseCode key; it still carries the key Gradle used, so Android will refuse to install it over the app.\\n' \"\$APK\" >&2\n" +
-        "  done\n" +
-        "fi\n" +
-        "exit \"\$GRADLE_CODE\"\n"
+        "exec \"\$GRADLE_BIN\" \"\$@\"\n"
 
-    const val GRADLEW_CLOSECODE = "gradlew.closecode"
+    const val GRADLEW_PHONE = "gradlew.phone"
+    private const val GRADLEW_LEGACY = "gradlew.closecode"
 
     data class Result(val changed: List<String>)
 
@@ -138,7 +110,7 @@ object AndroidProjectFiles {
 
     /**
      * The project's own `gradlew` is never replaced. A desktop or custom wrapper is exactly what
-     * CI and the user's desktop expect, so the phone shim goes beside it as `gradlew.closecode`.
+     * CI and the user's desktop expect, so the phone shim goes beside it as `gradlew.phone`.
      * Only a repository CloseCode created itself is updated in place.
      */
     private fun ensureWrapper(projectDir: File): String? {
@@ -148,22 +120,18 @@ object AndroidProjectFiles {
         } else {
             null
         }
-        val closeCodeWrapper = current != null &&
-            (current.contains("CloseCode shim") ||
-                current.contains(
-                    "Gradle is not installed. Open Settings > Build and Toolchain > Full Gradle.",
-                ))
-        if (current == null || closeCodeWrapper) {
+        removeLegacyWrapper(projectDir)
+        if (current == null || managedWrapper(current)) {
             if (current == GRADLEW && wrapper.canExecute()) return null
             wrapper.writeText(GRADLEW)
             wrapper.setExecutable(true, false)
             return "gradlew"
         }
-        return writeCloseCodeWrapper(projectDir)
+        return writePhoneWrapper(projectDir)
     }
 
-    private fun writeCloseCodeWrapper(projectDir: File): String? {
-        val helper = File(projectDir, GRADLEW_CLOSECODE)
+    private fun writePhoneWrapper(projectDir: File): String? {
+        val helper = File(projectDir, GRADLEW_PHONE)
         val current = if (helper.isFile) {
             runCatching { helper.readText() }.getOrNull()
         } else {
@@ -172,6 +140,20 @@ object AndroidProjectFiles {
         if (current == GRADLEW && helper.canExecute()) return null
         helper.writeText(GRADLEW)
         helper.setExecutable(true, false)
-        return GRADLEW_CLOSECODE
+        return GRADLEW_PHONE
     }
+
+    private fun removeLegacyWrapper(projectDir: File) {
+        val legacy = File(projectDir, GRADLEW_LEGACY)
+        if (!legacy.isFile) return
+        val text = runCatching { legacy.readText() }.getOrNull() ?: return
+        if (managedWrapper(text)) legacy.delete()
+    }
+
+    private fun managedWrapper(text: String): Boolean =
+        text.contains("Phone Gradle shim") ||
+            text.contains("CloseCode shim") ||
+            text.contains(
+                "Gradle is not installed. Open Settings > Build and Toolchain > Full Gradle.",
+            )
 }

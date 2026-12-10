@@ -32,6 +32,7 @@ import com.closecode.build.Toolchain
 import com.closecode.build.ToolchainHolder
 import com.closecode.build.ToolchainManifest
 import com.closecode.build.matchesSha256
+import com.closecode.ui.github.TokenRead
 import com.closecode.ui.github.TokenStore
 import com.closecode.ui.ide.openShell
 import com.closecode.ui.settings.humanSize
@@ -701,7 +702,9 @@ object SelfTest {
     }
 
     private fun checkGitHub(context: Context): Check {
-        val signedIn = runCatching { TokenStore(context).read() != null }.getOrDefault(false)
+        val signedIn = runCatching {
+            TokenStore(context).readWithRetry() is TokenRead.Found
+        }.getOrDefault(false)
         return if (signedIn) {
             Check(16, names[15], Status.Pass, "Signed in (the token itself is never shown or sent).")
         } else {
@@ -729,18 +732,18 @@ object SelfTest {
         val external = OpenCodeAiConfig.permission(json, "external_directory")
         val shell = OpenCodeAiConfig.permission(json, "shell")
         val appAsks = listOf(
-            "closecode install*",
-            "closecode launch*",
-            "closecode run*",
-            "closecode ui*",
-            "closecode test-ui*",
+            "phone_install",
+            "phone_launch",
+            "phone_ui_tap",
+            "phone_ui_type",
+            "phone_screenshot",
         )
         val appGated = shell == OpenCodeAiConfig.DENY || appAsks.all {
-            OpenCodeAiConfig.hasRule(json, "shell", it, OpenCodeAiConfig.ASK)
+            OpenCodeAiConfig.hasRule(json, it, "*", OpenCodeAiConfig.ASK)
         }
         val routineAllowed =
-            OpenCodeAiConfig.hasRule(json, "shell", "closecode build*", OpenCodeAiConfig.ALLOW) &&
-                OpenCodeAiConfig.hasRule(json, "shell", "closecode check*", OpenCodeAiConfig.ALLOW)
+            OpenCodeAiConfig.hasRule(json, "shell", "./gradlew assemble*", OpenCodeAiConfig.ALLOW) &&
+                OpenCodeAiConfig.hasRule(json, "shell", "gradle assemble*", OpenCodeAiConfig.ALLOW)
         return when {
             !wildcard -> Check(
                 17, names[16], Status.Fail,
@@ -760,12 +763,12 @@ object SelfTest {
             !appGated -> Check(
                 17, names[16], Status.Fail,
                 "Installing, launching or testing the app is not asking first. Restart " +
-                    "OpenCode so CloseCode can add the shell policy.",
+                    "OpenCode so CloseCode can add the phone bridge policy.",
             )
             shell == OpenCodeAiConfig.ASK && !routineAllowed -> Check(
                 17, names[16], Status.Fail,
-                "Routine build and check commands are not hands-free. Restart OpenCode so " +
-                    "CloseCode can add the shell policy.",
+                "Routine Gradle builds are not hands-free. Restart OpenCode so CloseCode can " +
+                    "add the shell policy.",
             )
             shell == OpenCodeAiConfig.DENY -> Check(
                 17, names[16], Status.Pass,
@@ -774,8 +777,8 @@ object SelfTest {
             )
             else -> Check(
                 17, names[16], Status.Pass,
-                "Routine build/check work runs without asking; installing, launching or " +
-                    "testing the app asks first.",
+                "Routine Gradle builds run without asking; installing, launching or testing " +
+                    "the app asks first.",
             )
         }
     }

@@ -3,9 +3,10 @@ package com.closecode.ai
 import android.content.Context
 import android.os.Build
 import android.os.SystemClock
+import com.closecode.build.AndroidProjectFiles
 import com.closecode.control.CloseCodeControl
 import com.closecode.debug.DebugLog
-import com.closecode.mcp.CloseCodeMcp
+import com.closecode.mcp.PhoneMcp
 import com.closecode.tools.ShellEnvironment
 import com.closecode.tools.ShellToolsRepo
 import kotlinx.coroutines.CoroutineScope
@@ -380,6 +381,21 @@ object OpenCode {
         log("Project: $projectDirectory")
         log("Program: ${binary.absolutePath}")
         log("Loader: ${OpenCodeRuntime.loader(context, arch).absolutePath}")
+        runCatching { OpenCodeCleanup.removeProject(projectRoot) }
+            .onFailure {
+                log(
+                    "Old project instructions not removed: ${it.message ?: it.javaClass.simpleName}",
+                    warning = true,
+                )
+            }
+        runCatching {
+            AndroidProjectFiles.prepare(projectRoot, ShellEnvironment.paths(context).sdk)
+        }.onFailure {
+            log(
+                "Project wrapper not prepared: ${it.message ?: it.javaClass.simpleName}",
+                warning = true,
+            )
+        }
 
         val localProxy = OpenCodeProxy { line -> log(line) }
         val proxyPort = runCatching { localProxy.start() }.onFailure {
@@ -421,20 +437,6 @@ object OpenCode {
                 }
 
                 val version = waitForAnswer(port, basicAuth)
-                runCatching { OpenCodeSkill.install(projectRoot) }
-                    .onFailure {
-                        log(
-                            "Skill not written: ${it.message ?: it.javaClass.simpleName}",
-                            warning = true,
-                        )
-                    }
-                runCatching { OpenCodeAgentMd.install(projectRoot) }
-                    .onFailure {
-                        log(
-                            "AGENTS.md not written: ${it.message ?: it.javaClass.simpleName}",
-                            warning = true,
-                        )
-                    }
                 if (version != null) {
                     val shown = version.ifBlank { readVersion(context, arch, binary) }
                     val url = "http://${OpenCodeDefaults.HOST}:$port"
@@ -742,14 +744,13 @@ object OpenCode {
         if (!OpenCodeConfig.removeStepCaps(configHome)) {
             DebugLog.crumb("AICO", "step-cap cleanup failed")
         }
-        if (OpenCodeAgentMd.installGlobal(configHome) == null) {
-            DebugLog.crumb("AICO", "global AGENTS.md not written")
-        }
-        val mcp = CloseCodeMcp.start(context)
+        runCatching { OpenCodeCleanup.removeGlobal(configHome) }
+            .onFailure { DebugLog.crumb("AICO", "global AGENTS.md cleanup failed") }
+        val mcp = PhoneMcp.start(context)
         if (mcp == null) {
-            DebugLog.crumb("MCP", "server did not start")
-        } else if (!OpenCodeConfig.installMcp(configHome, mcp.port, mcp.token)) {
-            DebugLog.crumb("MCP", "config write failed")
+            DebugLog.crumb("MCP", "phone bridge did not start")
+        } else if (!OpenCodeConfig.installPhoneMcp(configHome, mcp.port, mcp.token)) {
+            DebugLog.crumb("MCP", "phone bridge config write failed")
         }
         // Web search needs no API key, but OpenCode only loads its hosted web tools when one
         // of these flags is set. The fallback covers a provider whose search goes dry.

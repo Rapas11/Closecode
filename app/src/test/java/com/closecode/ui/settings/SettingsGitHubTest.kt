@@ -39,6 +39,29 @@ class SettingsGitHubTest {
     }
 
     @Test
+    fun aSlowReadSaysCheckingInsteadOfSignIn() {
+        val row = sections(SettingsLive(), githubChecking = true)
+            .first { it.id == "git" }
+            .groups.first { it.title == "Account" }
+            .rows.first() as Row.Value
+
+        assertEquals("GitHub account", row.name)
+        assertEquals("Checking…", row.value)
+    }
+
+    @Test
+    fun aSavedTokenStillShowsConnectedWhenTheNameLookupFailed() {
+        val row = sections(SettingsLive(), githubSignedIn = true)
+            .first { it.id == "git" }
+            .groups.first { it.title == "Account" }
+            .rows.first { it.name == "GitHub" } as Row.Account
+
+        assertEquals("Sign out", row.action)
+        assertEquals("G", row.initials)
+        assertEquals("Signed in with GitHub", row.subtitle)
+    }
+
+    @Test
     fun signingInDoesNotAddOrRemoveRows() {
         // The screen is a fixed set of rows; the account changes what one of them says, and
         // nothing about how many there are.

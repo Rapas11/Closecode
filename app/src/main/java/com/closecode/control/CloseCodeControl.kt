@@ -37,6 +37,7 @@ import com.closecode.tools.ShellToolsStore
 import com.closecode.ui.git.GitService
 import com.closecode.ui.github.GitHubClient
 import com.closecode.ui.github.GitHubRemote
+import com.closecode.ui.github.TokenRead
 import com.closecode.ui.github.TokenStore
 import com.closecode.ui.project.ProjectRepository
 import com.closecode.ui.settings.SettingsStore
@@ -1543,8 +1544,11 @@ object CloseCodeControl {
         val arguments = args(request)
         val action = arguments.firstOrNull().orEmpty()
         if (action !in GITHUB_ACTIONS) return error(GITHUB_USAGE)
-        val token = TokenStore(context).read()
-            ?: return error("GitHub is not signed in. Sign in from CloseCode's GitHub screen, then try again.")
+        val token = when (val read = TokenStore(context).readWithRetry()) {
+            is TokenRead.Found -> read.token
+            TokenRead.Missing, TokenRead.Unavailable ->
+                return error("GitHub is not signed in. Sign in from CloseCode's GitHub screen, then try again.")
+        }
         if (action == "status") return githubStatus(token)
         val force = arguments.drop(1).any { it.matches(Regex("(--)?force", RegexOption.IGNORE_CASE)) }
         val project = resolveProject(
@@ -2148,9 +2152,10 @@ object CloseCodeControl {
             ?.takeIf { it.isNotEmpty() }
 
     private fun commandFile(context: Context): File =
-        File(base(context), "bin/closecode")
+        File(context.filesDir, "terminal/bin/closecode")
 
     private fun installCommand(context: Context) {
+        File(base(context), "bin/closecode").delete()
         val file = commandFile(context)
         val content = controlCommandScript(
             base(context).absolutePath.replace("'", "'\\''"),

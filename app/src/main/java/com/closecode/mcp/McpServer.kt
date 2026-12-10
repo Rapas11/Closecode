@@ -127,18 +127,18 @@ class McpServer(
                         add("tools", JsonObject())
                     })
                     add("serverInfo", JsonObject().apply {
-                        addProperty("name", "closecode")
-                        addProperty("version", "0.99")
+                        addProperty("name", "phone")
+                        addProperty("version", "1.0")
                     })
                     addProperty(
                         "instructions",
-                        "CloseCode project tools for a phone IDE. closecode_describe, logcat, " +
-                            "apps_list and apps_info are read-only. Ask the user before run, " +
-                            "install, launch, app control, UI driving or screenshot tools. UI " +
-                            "tools: ui_dump, ui_tap, ui_back, ui_swipe, ui_type, ui_scroll, " +
+                        "Phone tools for the Android app these sources build. Build with " +
+                            "./gradlew.phone when it exists, otherwise ./gradlew, then use " +
+                            "install and launch. UI tools: ui_dump, " +
+                            "ui_tap, ui_longpress, ui_key, ui_swipe, ui_type, ui_scroll, " +
                             "ui_wait, ui_assert. Pass selectors as args, for example " +
-                            "[\"--text\",\"Sign in\"], and put the target app in the " +
-                            "package argument.",
+                            "[\"--text\",\"Sign in\"]. Ask the user before install, launch, " +
+                            "UI driving or screenshot tools.",
                     )
                 }
                 Reply(200, result(id, result), mapOf("Mcp-Session-Id" to session))

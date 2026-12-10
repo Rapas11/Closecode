@@ -27,6 +27,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -64,7 +65,7 @@ import com.closecode.tools.PythonPackRepair
 import com.closecode.tools.ShellToolsManifest
 import com.closecode.tools.ShellToolsStore
 import com.closecode.ui.CcIcon
-import com.closecode.ui.github.TokenStore
+import com.closecode.ui.github.GitHubSessionProvider
 import com.closecode.ui.project.ProjectRecord
 import com.closecode.ui.theme.LocalPageColors
 import com.closecode.ui.theme.Mono
@@ -345,23 +346,30 @@ internal fun AgentPermissionsPage(onBack: () -> Unit) {
 internal fun CredentialsPage(onBack: () -> Unit) {
     val context = LocalContext.current
     val c = LocalPageColors.current
-    val tokenStore = remember(context) { TokenStore(context) }
+    val scope = rememberCoroutineScope()
+    val githubSession = remember(context) { GitHubSessionProvider.of(context) }
+    val github by githubSession.state.collectAsState()
     val signingStore = remember(context) { SigningStore(context) }
-    var token by remember { mutableStateOf(tokenStore.read()) }
     var signing by remember { mutableStateOf(signingStore.selectedId()) }
+    LaunchedEffect(githubSession) { githubSession.ensure() }
     SettingsPageScaffold(title = "Credentials", onBack = onBack) {
         PageCard {
             Text("GitHub", color = c.mock.text, fontSize = 14.sp, fontFamily = Sans, fontWeight = FontWeight.SemiBold)
             Text(
-                if (token == null) "Not connected" else "Access token stored securely",
+                if (github.signedIn) {
+                    "Access token stored securely"
+                } else if (github.checking) {
+                    "Checking saved sign-in…"
+                } else {
+                    "Not connected"
+                },
                 color = c.mock.muted,
                 fontSize = 13.sp,
                 fontFamily = Sans,
             )
-            if (token != null) {
+            if (github.signedIn) {
                 PageAction("Disconnect GitHub", danger = true) {
-                    tokenStore.clear()
-                    token = null
+                    scope.launch { githubSession.signOut() }
                 }
             }
         }

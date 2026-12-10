@@ -14,11 +14,14 @@ internal object ToolWrappers {
     val tools = ToolBridge.names
 
     fun install(context: Context) {
-        val bin = File(context.filesDir, "opencode/bin").apply { mkdirs() }
-        val base = File(context.filesDir, "opencode").absolutePath
+        val bin = File(context.filesDir, "terminal/bin").apply { mkdirs() }
+        val base = File(context.filesDir, "terminal").absolutePath
+        val oldBin = File(context.filesDir, "opencode/bin")
         tools.forEach { name ->
+            File(oldBin, name).delete()
             write(bin, name, forwardScript(base, "tool $name"))
         }
+        File(oldBin, "cc").delete()
         write(bin, "cc", forwardScript(base, ""))
     }
 

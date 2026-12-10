@@ -36,10 +36,12 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -60,9 +62,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.closecode.ui.background.PageBackground
 import com.closecode.ui.components.CodeCard
-import com.closecode.ui.github.GitHubClient
+import com.closecode.ui.github.GitHubSessionProvider
 import com.closecode.ui.github.GitHubUser
-import com.closecode.ui.github.TokenStore
 import com.closecode.ui.ide.GitHubSignIn
 import com.closecode.ui.model.ProjectConfig
 import com.closecode.ui.model.SelectedTemplate
@@ -80,8 +81,7 @@ import com.closecode.ui.ide.CcIcons
 import com.closecode.ui.theme.LocalPageColors
 import com.closecode.ui.theme.Mono
 import com.closecode.ui.theme.Sans
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.launch
 
 private val Facts = listOf("Open source", "On-device builds", "Private by default")
 
@@ -393,31 +393,24 @@ fun HeroScreen(
     onDeleteProject: (ProjectRecord) -> Unit = {},
 ) {
     val c = LocalPageColors.current
+    val scope = rememberCoroutineScope()
     var sheetOpen by remember { mutableStateOf(false) }
     var pendingDelete by remember { mutableStateOf<ProjectRecord?>(null) }
     var projectsOpen by remember { mutableStateOf(false) }
     var toast by remember { mutableStateOf<String?>(null) }
 
-    // GitHub. The token is read once from private preferences and kept in memory only as long as
-    // this screen is composed; everything that touches the network runs off the main thread.
+    // GitHub. The shared session reads the token once and retries a Keystore that is still
+    // unlocking, so a process restart cannot look like a signed-out account.
     val context = LocalContext.current
-    val tokenStore = remember(context) { TokenStore(context) }
-    var githubToken by remember(tokenEpoch) { mutableStateOf(tokenStore.read()) }
-    // The token only says that *some* account is connected. This is which one, and it is fetched
-    // rather than derived — off the main thread, because it is a network call made on screen load.
-    val gitHubClient = remember { GitHubClient() }
-    var githubAccount by remember { mutableStateOf<GitHubUser?>(null) }
+    val githubSession = remember(context) { GitHubSessionProvider.of(context) }
+    val github by githubSession.state.collectAsState()
+    val githubToken = github.token
     var githubOpen by remember { mutableStateOf(false) }
     var signInOpen by remember { mutableStateOf(false) }
     var cloneOpen by remember { mutableStateOf(false) }
 
-    LaunchedEffect(githubToken) {
-        val token = githubToken
-        githubAccount = if (token == null) {
-            null
-        } else {
-            withContext(Dispatchers.IO) { gitHubClient.currentUser(token).getOrNull() }
-        }
+    LaunchedEffect(githubSession, tokenEpoch) {
+        githubSession.ensure()
     }
 
     LaunchedEffect(toast) {
@@ -819,7 +812,7 @@ fun HeroScreen(
                         .height(48.dp)
                         .clip(RoundedCornerShape(15.dp))
                         .background(c.mock.accent)
-                        .clickable {
+                        .clickable(enabled = !(github.checking && githubToken == null)) {
                             githubOpen = false
                             if (githubToken == null) signInOpen = true else cloneOpen = true
                         },
@@ -828,7 +821,11 @@ fun HeroScreen(
                 ) {
                     CcIcon(CcIcons.Github, c.mock.onAccent, 18.dp)
                     Text(
-                        text = if (githubToken == null) "Sign in with GitHub" else "Open my GitHub repositories",
+                        text = when {
+                            github.checking && githubToken == null -> "Checking GitHub…"
+                            githubToken == null -> "Sign in with GitHub"
+                            else -> "Open my GitHub repositories"
+                        },
                         color = c.mock.onAccent,
                         fontSize = 14.sp,
                         fontFamily = Sans,
@@ -867,14 +864,15 @@ fun HeroScreen(
     if (signInOpen) {
         GitHubSignIn(
             onSignedIn = { token ->
-                githubToken = token
                 signInOpen = false
                 onGitHubChanged()
-                toast = if (tokenStore.write(token)) {
-                    "Signed in to GitHub."
-                } else {
-                    // The Keystore is broken: this sign-in lives in memory only.
-                    "Signed in. This phone cannot keep sign-ins safely, so it will ask again next time."
+                scope.launch {
+                    toast = if (githubSession.signIn(token)) {
+                        "Signed in to GitHub."
+                    } else {
+                        // The Keystore is broken: this sign-in lives in memory only.
+                        "Signed in. This phone cannot keep sign-ins safely, so it will ask again next time."
+                    }
                 }
             },
             onDismiss = { signInOpen = false },
@@ -884,10 +882,7 @@ fun HeroScreen(
     if (cloneOpen) {
         GitHubCloneScreen(
             token = githubToken,
-            onToken = { fresh ->
-                tokenStore.write(fresh)
-                githubToken = fresh
-            },
+            onToken = { fresh -> scope.launch { githubSession.signIn(fresh) } },
             onDismiss = { cloneOpen = false },
             onCloned = { record ->
                 cloneOpen = false

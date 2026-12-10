@@ -13,8 +13,9 @@ object OpenCodePrompts {
 
     /** The one-shot rule for the agent when a diagnostic goes to it from an error row. */
     const val FIX_LINE =
-        "A build error needs you, not me. Fix the sources and re-run closecode gradle " +
-            "assembleDebug (closecode check first when the wording is unclear) until it passes"
+        "A build error needs you, not me. Fix the sources and re-run ./gradlew.phone " +
+            "assembleDebug (or ./gradlew assembleDebug when there is no phone wrapper) " +
+            "until it passes"
 
     /** The server path that starts one turn in a V2 session. */
     internal const val MESSAGE_PATH = "/api/session/%s/prompt"

@@ -304,12 +304,19 @@ internal object TerminalEnvironment {
                 put("TERM", "xterm-256color")
                 put("LANG", "en_US.UTF-8")
                 envFile?.let { put("ENV", it.absolutePath) }
-                root?.let { put("PATH", File(it, "opencode/bin").absolutePath + ":" + get("PATH")) }
+                root?.let {
+                    put(
+                        "PATH",
+                        File(it, "terminal/bin").absolutePath + ":" +
+                            File(it, "opencode/bin").absolutePath + ":" + get("PATH"),
+                    )
+                }
             }
         }
         val shellTools = root?.parentFile?.let { File(it, "file/u") }
             ?.takeIf { File(it, "bin/sh").exists() }
         val path = buildList {
+            root?.let { add(File(it, "terminal/bin").absolutePath) }
             root?.let { add(File(it, "opencode/bin").absolutePath) }
             shellTools?.let { add(File(it, "bin").absolutePath) }
             add("/system/bin")

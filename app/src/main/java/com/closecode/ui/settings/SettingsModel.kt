@@ -203,6 +203,8 @@ fun sections(
     settings: Settings = Settings(),
     templateTab: TemplateTab? = null,
     loaded: Boolean = true,
+    githubSignedIn: Boolean = githubLogin != null,
+    githubChecking: Boolean = false,
 ): List<Section> = listOf(
     Section(
         id = "general",
@@ -510,7 +512,13 @@ fun sections(
             Group(
                 "Account",
                 listOf(
-                    if (githubLogin == null) {
+                    if (!githubSignedIn && githubChecking) {
+                        Row.Value(
+                            "GitHub account",
+                            "Reading the saved sign-in from this phone",
+                            "Checking…",
+                        )
+                    } else if (!githubSignedIn) {
                         Row.Nav(
                             "GitHub account",
                             "Sign in to clone, pull and push",
@@ -518,9 +526,10 @@ fun sections(
                             id = SettingsAction.CONNECT_GITHUB,
                         )
                     } else {
+                        val name = githubLogin ?: "GitHub"
                         Row.Account(
-                            initials = githubLogin.take(1).uppercase(),
-                            name = githubLogin,
+                            initials = name.take(1).uppercase(),
+                            name = name,
                             subtitle = "Signed in with GitHub",
                             action = "Sign out",
                         )

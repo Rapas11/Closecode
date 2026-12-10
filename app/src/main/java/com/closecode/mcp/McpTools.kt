@@ -23,10 +23,10 @@ fun interface McpToolHandler {
 }
 
 /**
- * The small, stable set of CloseCode operations the agent may call over MCP.
+ * The small, stable set of phone operations the agent may call over MCP.
  *
- * Every tool maps to one existing control command, so the MCP path cannot drift from the
- * shell path. `args` is deliberately generic: the control command owns its own parsing.
+ * Every tool maps to one existing device command. `args` is deliberately generic: the
+ * command owns its own parsing.
  */
 object McpTools {
     data class Tool(
@@ -39,42 +39,8 @@ object McpTools {
     }
 
     val all: List<Tool> = listOf(
-        Tool(
-            "describe",
-            "Describe the current CloseCode project: name, package, SDK levels, modules and " +
-                "build files. Read-only.",
-            "describe",
-        ),
-        Tool(
-            "check",
-            "Run CloseCode's static project checks without building. Read-only.",
-            "check",
-        ),
-        Tool(
-            "build",
-            "Build the project APK. Pass --release in args for a release build, or --gradle " +
-                "to force the Gradle path.",
-            "build",
-        ),
-        Tool(
-            "test",
-            "Run the project's tests. Pass --gradle in args to force the Gradle path.",
-            "test",
-        ),
-        Tool("lint", "Run the project's lint checks.", "lint"),
-        Tool("format", "Format the project's source files.", "format"),
-        Tool(
-            "run",
-            "Build, install and launch the app on this device. Always ask the user first.",
-            "run",
-        ),
-        Tool("install", "Install the last built APK. Always ask the user first.", "install"),
-        Tool("launch", "Launch the installed app. Always ask the user first.", "launch"),
-        Tool(
-            "app",
-            "Show the installed package, foreground activity and basic app state. Read-only.",
-            "app",
-        ),
+        Tool("install", "Install the newest built APK. Always ask the user first.", "install"),
+        Tool("launch", "Launch the project app. Always ask the user first.", "launch"),
         Tool(
             "ui_dump",
             "Dump the current UI hierarchy. Always ask the user first.",
@@ -96,7 +62,14 @@ object McpTools {
             listOf("tap"),
         ),
         Tool(
-            "ui_back",
+            "ui_longpress",
+            "Long-press a visible node. Put --text, --id or --desc selectors in args, or " +
+                "--x X --y Y. Always ask the user first.",
+            "ui",
+            listOf("longpress"),
+        ),
+        Tool(
+            "ui_key",
             "Press Back, Home, Recents or Notifications. Put back|home|recents|notifications " +
                 "in args. Always ask the user first.",
             "input",
@@ -136,35 +109,7 @@ object McpTools {
                 "Always ask the user first.",
             "screenshot",
         ),
-        Tool("apps_list", "List installed apps. Read-only.", "apps", listOf("list")),
-        Tool(
-            "apps_info",
-            "Show one installed app's package, version and foreground state. Put the package " +
-                "in args. Read-only.",
-            "apps",
-            listOf("info"),
-        ),
-        Tool(
-            "apps_launch",
-            "Launch an installed app by package. Always ask the user first.",
-            "apps",
-            listOf("launch"),
-        ),
         Tool("logcat", "Read the app's own filtered log. Read-only.", "logcat"),
-        Tool("jobs_list", "List background jobs. Read-only.", "jobs", listOf("list")),
-        Tool(
-            "jobs_logs",
-            "Read a background job's log. Put the job id in args. Read-only.",
-            "jobs",
-            listOf("logs"),
-        ),
-        Tool("doctor", "Check the bundled toolchain and report problems. Read-only.", "doctor"),
-        Tool(
-            "toolchain_status",
-            "Show the JDK, Gradle and Android SDK paths and sizes. Read-only.",
-            "toolchain",
-            listOf("status"),
-        ),
     )
 
     private val byName: Map<String, Tool> = all.associateBy { it.name }
@@ -184,7 +129,7 @@ object McpTools {
     private fun schema(): JsonObject {
         val args = JsonObject().apply {
             addProperty("type", "array")
-            addProperty("description", "Extra arguments passed to the CloseCode command.")
+            addProperty("description", "Extra arguments passed to the phone command.")
             add("items", JsonObject().apply { addProperty("type", "string") })
         }
         val cwd = JsonObject().apply {
@@ -203,16 +148,16 @@ object McpTools {
 }
 
 /** The production handler: forwards one tool call to the already-authenticated control socket. */
-class CloseCodeMcpHandler(context: Context) : McpToolHandler {
+class PhoneMcpHandler(context: Context) : McpToolHandler {
     private val app = context.applicationContext
 
     override fun call(name: String, arguments: JsonObject): McpToolResult {
         val tool = McpTools.find(name)
-            ?: return McpToolResult("Unknown CloseCode tool: $name", isError = true)
+            ?: return McpToolResult("Unknown phone tool: $name", isError = true)
         val port = CloseCodeControl.controlPort(app)
-            ?: return McpToolResult("CloseCode control socket is not running.", isError = true)
+            ?: return McpToolResult("Phone bridge is not running.", isError = true)
         val token = CloseCodeControl.controlToken(app)
-            ?: return McpToolResult("CloseCode control token is not available.", isError = true)
+            ?: return McpToolResult("Phone bridge token is not available.", isError = true)
         val cwd = runCatching { arguments.get("cwd")?.asString }.getOrNull()
             ?.takeIf { it.isNotBlank() }
             ?: OpenCode.state.value.projectDirectory
@@ -231,7 +176,7 @@ class CloseCodeMcpHandler(context: Context) : McpToolHandler {
             })
         }
         return runCatching { send(port, request) }
-            .getOrElse { McpToolResult("CloseCode control failed: ${it.message}", isError = true) }
+            .getOrElse { McpToolResult("Phone bridge failed: ${it.message}", isError = true) }
     }
 
     private fun send(port: Int, request: JsonObject): McpToolResult {
@@ -263,7 +208,7 @@ class CloseCodeMcpHandler(context: Context) : McpToolHandler {
                     ?.let { last = it }
             }
             val result = last
-                ?: return McpToolResult("CloseCode returned no result.", isError = true)
+                ?: return McpToolResult("Phone bridge returned no result.", isError = true)
             val ok = result.get("ok")?.takeIf { !it.isJsonNull }?.asBoolean ?: (exit == 0)
             return McpToolResult(result.toString(), isError = !ok || exit != 0)
         }

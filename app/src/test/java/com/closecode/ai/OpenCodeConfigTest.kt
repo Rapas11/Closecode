@@ -154,19 +154,16 @@ class OpenCodeConfigTest {
 
         assertTrue(OpenCodeAiConfig.hasRule(json, "shell", "*", OpenCodeAiConfig.ASK))
         assertTrue(
-            OpenCodeAiConfig.hasRule(json, "shell", "closecode build*", OpenCodeAiConfig.ALLOW),
+            OpenCodeAiConfig.hasRule(json, "shell", "./gradlew assemble*", OpenCodeAiConfig.ALLOW),
         )
         assertTrue(
-            OpenCodeAiConfig.hasRule(json, "shell", "closecode check*", OpenCodeAiConfig.ALLOW),
+            OpenCodeAiConfig.hasRule(json, "shell", "gradle assemble*", OpenCodeAiConfig.ALLOW),
         )
         for (command in listOf(
-            "closecode install*",
-            "closecode launch*",
-            "closecode run*",
-            "closecode ui*",
-            "closecode input*",
-            "closecode screenshot*",
-            "closecode test-ui*",
+            "./gradlew install*",
+            "./gradlew launch*",
+            "./gradlew.phone install*",
+            "./gradlew.phone launch*",
         )) {
             assertTrue(
                 "should ask before [$command]",
@@ -174,10 +171,10 @@ class OpenCodeConfigTest {
             )
         }
         assertTrue(
-            OpenCodeAiConfig.hasRule(json, "shell", "closecode apps list*", OpenCodeAiConfig.ALLOW),
+            OpenCodeAiConfig.hasRule(json, "shell", "gradle tasks*", OpenCodeAiConfig.ALLOW),
         )
         assertFalse(
-            OpenCodeAiConfig.hasRule(json, "shell", "closecode run*", OpenCodeAiConfig.ALLOW),
+            OpenCodeAiConfig.hasRule(json, "shell", "./gradlew install*", OpenCodeAiConfig.ALLOW),
         )
         assertTrue(OpenCodeAiConfig.hasRule(json, "shell", "sudo *", OpenCodeAiConfig.DENY))
     }
@@ -191,6 +188,7 @@ class OpenCodeConfigTest {
               "permissions": [
                 {"action":"*","resource":"*","effect":"allow"},
                 {"action":"external_directory","resource":"*","effect":"ask"},
+                {"action":"shell","resource":"closecode build*","effect":"allow"},
                 {"action":"shell","resource":"rm *","effect":"ask"},
                 {"action":"shell","resource":"*","effect":"allow"}
               ]
@@ -204,14 +202,17 @@ class OpenCodeConfigTest {
         val json = OpenCodeAiConfig.read(file)!!
         assertTrue(OpenCodeAiConfig.hasRule(json, "shell", "*", OpenCodeAiConfig.ASK))
         assertTrue(
-            OpenCodeAiConfig.hasRule(json, "shell", "closecode build*", OpenCodeAiConfig.ALLOW),
+            OpenCodeAiConfig.hasRule(json, "shell", "./gradlew assemble*", OpenCodeAiConfig.ALLOW),
         )
         assertTrue(
-            OpenCodeAiConfig.hasRule(json, "shell", "closecode run*", OpenCodeAiConfig.ASK),
+            OpenCodeAiConfig.hasRule(json, "shell", "./gradlew install*", OpenCodeAiConfig.ASK),
         )
         assertTrue(OpenCodeAiConfig.hasRule(json, "shell", "rm *", OpenCodeAiConfig.ASK))
         assertFalse(
             OpenCodeAiConfig.hasRule(json, "shell", "*", OpenCodeAiConfig.ALLOW),
+        )
+        assertFalse(
+            OpenCodeAiConfig.hasRule(json, "shell", "closecode build*", OpenCodeAiConfig.ALLOW),
         )
         assertTrue(
             File(OpenCodeConfig.directory(configHome), "opencode.before-shell-policy.json").isFile,
@@ -237,7 +238,7 @@ class OpenCodeConfigTest {
         val json = OpenCodeAiConfig.read(file)!!
         assertTrue(OpenCodeAiConfig.hasRule(json, "shell", "*", OpenCodeAiConfig.DENY))
         assertTrue(
-            OpenCodeAiConfig.hasRule(json, "shell", "closecode build*", OpenCodeAiConfig.ALLOW),
+            OpenCodeAiConfig.hasRule(json, "shell", "./gradlew assemble*", OpenCodeAiConfig.ALLOW),
         )
         val rules = json.getAsJsonArray("permissions")
         val deny = (0 until rules.size()).first {
@@ -249,7 +250,7 @@ class OpenCodeConfigTest {
         val build = (0 until rules.size()).first {
             val rule = rules.get(it).asJsonObject
             rule.get("action").asString == "shell" &&
-                rule.get("resource").asString == "closecode build*"
+                rule.get("resource").asString == "./gradlew assemble*"
         }
         assertTrue("the user's deny must still win", deny > build)
     }
@@ -286,19 +287,18 @@ class OpenCodeConfigTest {
         val json = OpenCodeAiConfig.read(file)!!
 
         for (action in listOf(
-            "closecode_run",
-            "closecode_install",
-            "closecode_launch",
-            "closecode_ui_dump",
-            "closecode_ui_assert",
-            "closecode_ui_tap",
-            "closecode_ui_back",
-            "closecode_ui_swipe",
-            "closecode_ui_type",
-            "closecode_ui_scroll",
-            "closecode_ui_wait",
-            "closecode_screenshot",
-            "closecode_apps_launch",
+            "phone_install",
+            "phone_launch",
+            "phone_ui_dump",
+            "phone_ui_assert",
+            "phone_ui_tap",
+            "phone_ui_longpress",
+            "phone_ui_key",
+            "phone_ui_swipe",
+            "phone_ui_type",
+            "phone_ui_scroll",
+            "phone_ui_wait",
+            "phone_screenshot",
         )) {
             assertTrue(
                 "should ask before [$action]",
@@ -321,12 +321,13 @@ class OpenCodeConfigTest {
         })
         assertTrue(OpenCodeAiConfig.save(file, json))
 
-        assertTrue(OpenCodeConfig.installMcp(configHome, 4567, "secret"))
+        assertTrue(OpenCodeConfig.installPhoneMcp(configHome, 4567, "secret"))
 
         val written = OpenCodeAiConfig.read(file)!!
-        val server = written.getAsJsonObject("mcp")
+        val servers = written.getAsJsonObject("mcp")
             .getAsJsonObject("servers")
-            .getAsJsonObject("closecode")
+        assertFalse(servers.has("closecode"))
+        val server = servers.getAsJsonObject("phone")
         assertEquals("remote", server.get("type").asString)
         assertEquals("http://127.0.0.1:4567/mcp", server.get("url").asString)
         assertFalse(server.get("oauth").asBoolean)
@@ -348,14 +349,19 @@ class OpenCodeConfigTest {
         val json = OpenCodeAiConfig.read(file)!!
         val rules = json.getAsJsonArray("permissions")
         for (index in rules.size() - 1 downTo 0) {
-            if (rules.get(index).asJsonObject.get("action").asString.startsWith("closecode_")) {
+            if (rules.get(index).asJsonObject.get("action").asString.startsWith("phone_")) {
                 rules.remove(index)
             }
         }
         rules.add(com.google.gson.JsonObject().apply {
-            addProperty("action", "closecode_run")
+            addProperty("action", "phone_install")
             addProperty("resource", "*")
             addProperty("effect", "deny")
+        })
+        rules.add(com.google.gson.JsonObject().apply {
+            addProperty("action", "closecode_run")
+            addProperty("resource", "*")
+            addProperty("effect", "allow")
         })
         assertTrue(OpenCodeAiConfig.save(file, json))
 
@@ -364,10 +370,13 @@ class OpenCodeConfigTest {
 
         val migrated = OpenCodeAiConfig.read(file)!!
         assertTrue(
-            OpenCodeAiConfig.hasRule(migrated, "closecode_run", "*", OpenCodeAiConfig.DENY),
+            OpenCodeAiConfig.hasRule(migrated, "phone_install", "*", OpenCodeAiConfig.DENY),
         )
         assertTrue(
-            OpenCodeAiConfig.hasRule(migrated, "closecode_install", "*", OpenCodeAiConfig.ASK),
+            OpenCodeAiConfig.hasRule(migrated, "phone_launch", "*", OpenCodeAiConfig.ASK),
+        )
+        assertFalse(
+            OpenCodeAiConfig.hasRule(migrated, "closecode_run", "*", OpenCodeAiConfig.ALLOW),
         )
         val before = file.readText()
         assertTrue(OpenCodeConfig.ensureMcpPolicy(configHome))

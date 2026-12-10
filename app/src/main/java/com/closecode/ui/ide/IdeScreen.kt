@@ -171,7 +171,7 @@ import com.closecode.lang.KotlinAnalyzer
 import com.closecode.lang.Severity
 import com.closecode.lang.SourceEdits
 import com.closecode.ui.GitHubCloneScreen
-import com.closecode.ui.github.TokenStore
+
 import com.closecode.ui.ide.model.IdeNavItems
 import com.closecode.ui.ide.model.kindColor
 import com.closecode.ui.ide.model.kindGlyph
@@ -233,6 +233,9 @@ internal fun IdeScreen(
     // them, and reading them once keeps a row changed on the settings screen in force immediately.
     val settings = LocalSettings.current
     val context = LocalContext.current
+    val githubSession = remember(context) { com.closecode.ui.github.GitHubSessionProvider.of(context) }
+    val github by githubSession.state.collectAsState()
+    LaunchedEffect(githubSession) { githubSession.ensure() }
     val treeClipboard = androidx.compose.ui.platform.LocalClipboardManager.current
     val c = LocalPageColors.current
     var tabs by remember { mutableStateOf(emptyList<ProjectFile>()) }
@@ -3719,12 +3722,11 @@ internal fun IdeScreen(
         // Hosted here rather than inside the drawer: it covers the screen, and the drawer
         // collapses to 0.dp on the Files tab — where it would be invisible but still modal.
         if (cloneOpen) {
-            val tokenStore = remember { TokenStore(context) }
             GitHubCloneScreen(
-                token = remember(gitTokenEpoch) { tokenStore.read() },
+                token = github.token,
                 onToken = { fresh ->
-                    tokenStore.write(fresh)
                     githubTokenEpoch++
+                    fileScope.launch { githubSession.signIn(fresh) }
                 },
                 onDismiss = { cloneOpen = false },
                 onCloned = { record ->

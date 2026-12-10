@@ -54,17 +54,24 @@ class TokenStore internal constructor(
         return null
     }
 
-    /** Reads the encrypted store, retrying once before treating the file as unavailable. */
-    private fun readSecure(store: TokenFile): String? {
+    /**
+     * Reads the encrypted store, retrying once before treating the file as unavailable.
+     *
+     * [Value.token] is null only when the file was read successfully and holds no token. A
+     * [Failed] read is different: it says the encrypted file could not be opened, not that the
+     * user signed out. That distinction is what lets the session retry across process startup
+     * instead of treating a not-yet-ready Keystore as a disconnected account.
+     */
+    private fun readSecure(store: TokenFile): SecureRead {
         repeat(2) { attempt ->
             val result = runCatching { store.read() }
-            if (result.isSuccess) return result.getOrNull()
+            if (result.isSuccess) return SecureRead.Value(result.getOrNull())
             if (attempt == 0) DebugLog.crumb("GITHUB", "secure read failed · retrying")
         }
         // Do not delete the file here. If it is a transient Keystore failure, deleting it would
         // throw away the token; a real repair happens on the next write or sign-in.
         DebugLog.crumb("GITHUB", "secure read failed · kept for repair")
-        return null
+        return SecureRead.Failed
     }
 
     private fun adopt(store: TokenFile, token: String): Boolean {
@@ -84,7 +91,17 @@ class TokenStore internal constructor(
      * encrypted store on first read and wiped from the old file. A broken store still signs the
      * user out rather than keeping a plain copy.
      */
-    fun read(): String? {
+    fun read(): String? = when (val result = readResult()) {
+        is TokenRead.Found -> result.token
+        TokenRead.Missing, TokenRead.Unavailable -> null
+    }
+
+    /**
+     * The stored token plus the reason it is absent. [TokenRead.Unavailable] means the encrypted
+     * file exists but could not be opened yet; callers that can wait should retry instead of
+     * showing the user as signed out.
+     */
+    fun readResult(): TokenRead {
         val secureStore = secureStore()
         if (secureStore == null) {
             runCatching { oldSecure?.clear() }
@@ -92,9 +109,12 @@ class TokenStore internal constructor(
                 legacy.clear()
                 DebugLog.crumb("GITHUB", "plain token wiped · no secure storage")
             }
-            return sessionToken
+            return sessionToken?.let { TokenRead.Found(it) } ?: TokenRead.Unavailable
         }
-        readSecure(secureStore)?.let { return it }
+        val secureRead = readSecure(secureStore)
+        if (secureRead is SecureRead.Value) {
+            secureRead.token?.let { return TokenRead.Found(it) }
+        }
 
         // The old encrypted store used the same file name as the plaintext store. Read it first
         // so its ciphertext is never mistaken for a token.
@@ -103,7 +123,7 @@ class TokenStore internal constructor(
             runCatching { oldSecure?.clear() }
             legacy.clear()
             DebugLog.crumb("GITHUB", "old encrypted token moved")
-            return old
+            return TokenRead.Found(old)
         }
 
         // An older version's plain token. Only a token-shaped value is adopted; anything else is
@@ -114,11 +134,23 @@ class TokenStore internal constructor(
             legacy.clear()
             if (adopted) {
                 DebugLog.crumb("GITHUB", "old plain token moved")
-                return leftover
+                return TokenRead.Found(leftover)
             }
             DebugLog.crumb("GITHUB", "old plain token wiped · not adopted")
         }
-        return sessionToken
+        sessionToken?.let { return TokenRead.Found(it) }
+        return if (secureRead is SecureRead.Value) TokenRead.Missing else TokenRead.Unavailable
+    }
+
+    /** Retries [readResult] when the encrypted store is not ready yet. Never blocks on a miss. */
+    fun readWithRetry(attempts: Int = 3, pauseMillis: (Int) -> Long = { 40L * (it + 1) }): TokenRead {
+        var result = readResult()
+        repeat((attempts - 1).coerceAtLeast(0)) { attempt ->
+            if (result !is TokenRead.Unavailable) return result
+            runCatching { Thread.sleep(pauseMillis(attempt)) }
+            result = readResult()
+        }
+        return result
     }
 
     /**
@@ -182,6 +214,18 @@ internal fun looksLikeGitHubToken(token: String): Boolean =
 private val GITHUB_TOKEN = Regex(
     "^(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|[0-9a-fA-F]{40})$",
 )
+
+/** Why a token read ended: found, definitely absent, or the encrypted file was not ready. */
+sealed interface TokenRead {
+    data class Found(val token: String) : TokenRead
+    object Missing : TokenRead
+    object Unavailable : TokenRead
+}
+
+private sealed interface SecureRead {
+    data class Value(val token: String?) : SecureRead
+    object Failed : SecureRead
+}
 
 /** One file a token can sit in. [TokenStore]'s secure side is null when the Keystore is broken. */
 internal interface TokenFile {

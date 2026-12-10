@@ -42,12 +42,15 @@ class McpServerTest {
         assertEquals(200, reply.code)
         assertNotNull(reply.session)
         val json = JsonParser.parseString(reply.body).asJsonObject
-        assertEquals("2025-03-26", json.getAsJsonObject("result").get("protocolVersion").asString)
-        assertTrue(json.getAsJsonObject("result").getAsJsonObject("capabilities").has("tools"))
+        val result = json.getAsJsonObject("result")
+        assertEquals("2025-03-26", result.get("protocolVersion").asString)
+        assertTrue(result.getAsJsonObject("capabilities").has("tools"))
+        assertEquals("phone", result.getAsJsonObject("serverInfo").get("name").asString)
+        assertFalse(result.get("instructions").asString.contains("closecode_"))
     }
 
     @Test
-    fun toolsListIncludesTheBuildAndRunTools() {
+    fun toolsListIncludesOnlyThePhoneBridge() {
         val reply = post("""{"jsonrpc":"2.0","id":2,"method":"tools/list"}""")
 
         assertEquals(200, reply.code)
@@ -55,36 +58,39 @@ class McpServerTest {
             .getAsJsonObject("result")
             .getAsJsonArray("tools")
         val names = tools.map { it.asJsonObject.get("name").asString }.toSet()
-        assertTrue(names.contains("build"))
-        assertTrue(names.contains("run"))
+        assertTrue(names.contains("install"))
+        assertTrue(names.contains("launch"))
         assertTrue(names.contains("ui_dump"))
         for (name in listOf(
             "ui_tap",
-            "ui_back",
+            "ui_longpress",
+            "ui_key",
             "ui_swipe",
             "ui_type",
             "ui_scroll",
             "ui_wait",
+            "ui_assert",
             "screenshot",
-            "apps_list",
-            "apps_info",
-            "apps_launch",
+            "logcat",
         )) {
             assertTrue("tools/list should include [$name]", names.contains(name))
+        }
+        for (name in listOf("build", "check", "test", "run", "apps_list", "doctor")) {
+            assertFalse("tools/list should not include [$name]", names.contains(name))
         }
     }
 
     @Test
     fun aToolCallReturnsTextAndStructuredContent() {
         val reply = post(
-            """{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"build","arguments":{}}}""",
+            """{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"install","arguments":{}}}""",
         )
 
         assertEquals(200, reply.code)
         val result = JsonParser.parseString(reply.body).asJsonObject.getAsJsonObject("result")
         assertFalse(result.get("isError").asBoolean)
         assertEquals(
-            "build",
+            "install",
             result.getAsJsonObject("structuredContent").get("tool").asString,
         )
         assertEquals(

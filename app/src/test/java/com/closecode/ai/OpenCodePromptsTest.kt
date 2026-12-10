@@ -17,7 +17,7 @@ class OpenCodePromptsTest {
     fun thePromptNamesThePlaceAndTheRule() {
         val prompt = OpenCodePrompts.fixPrompt("MainActivity.kt", 12, "cannot resolve symbol Hello")
 
-        assertTrue(prompt.contains("closecode gradle assembleDebug"))
+        assertTrue(prompt.contains("./gradlew assembleDebug"))
         assertTrue(prompt.contains("MainActivity.kt:12"))
         assertTrue(prompt.contains("cannot resolve symbol Hello"))
     }

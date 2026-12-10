@@ -626,6 +626,7 @@ class GitService(private val root: File) {
 
             # Machine-local settings, generated folders and secrets.
             local.properties
+            gradlew.phone
             gradlew.closecode
             .env
             google-services.json

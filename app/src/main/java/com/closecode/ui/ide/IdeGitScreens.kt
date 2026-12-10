@@ -42,6 +42,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -93,9 +94,8 @@ import com.closecode.ui.git.splitDiff
 import com.closecode.ui.github.GitHubClient
 import com.closecode.ui.github.GitHubException
 import com.closecode.ui.github.GitHubRemote
-import com.closecode.ui.github.GitHubUser
+import com.closecode.ui.github.GitHubSessionProvider
 import com.closecode.ui.project.GeneratedPaths
-import com.closecode.ui.github.TokenStore
 import com.closecode.ui.theme.LocalCcColors
 import com.closecode.ui.theme.LocalPageColors
 import com.closecode.ui.theme.Mono
@@ -175,13 +175,12 @@ fun IdeGitPanel(
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val online = rememberOnline()
-    val tokenStore = remember(context) { TokenStore(context) }
+    val githubSession = remember(context) { GitHubSessionProvider.of(context) }
+    val github by githubSession.state.collectAsState()
+    val token = github.token
+    val account = github.login
+    val authExpired = github.authExpired
     val client = remember { GitHubClient() }
-
-    var token by remember(tokenEpoch) { mutableStateOf(tokenStore.read()) }
-    var account by remember { mutableStateOf<GitHubUser?>(null) }
-    var accountErrorCode by remember { mutableStateOf<Int?>(null) }
-    var authExpired by remember { mutableStateOf(false) }
     var snapshot by remember(projectRoot) { mutableStateOf<GitSnapshot?>(null) }
     var history by remember(projectRoot) { mutableStateOf<List<GitCommit>?>(null) }
     var remoteUrl by remember(projectRoot) { mutableStateOf<String?>(null) }
@@ -250,19 +249,7 @@ fun IdeGitPanel(
         reload()
     }
 
-    LaunchedEffect(token) {
-        val current = token
-        if (current == null) {
-            account = null
-            authExpired = false
-        } else {
-            val result = withContext(Dispatchers.IO) {
-                runCatching { client.currentUser(current).getOrThrow() }
-            }
-            account = result.getOrNull()
-            authExpired = (result.exceptionOrNull() as? GitHubException)?.code == 401
-        }
-    }
+    LaunchedEffect(githubSession) { githubSession.ensure() }
 
     val changes = remember(snapshot) { snapshot?.let { gitAllChanges(it) } ?: emptyList() }
     val changesKey = remember(changes) { changes.joinToString("|") { it.path } }
@@ -411,10 +398,15 @@ fun IdeGitPanel(
     }
 
     if (token == null || authExpired) {
+        val checking = github.checking && !authExpired
         Column(modifier.fillMaxSize().background(cc.panel)) {
             GitPanelHeader(
                 title = "GitHub",
-                subtitle = if (authExpired) "Signed out" else "Not connected",
+                subtitle = when {
+                    authExpired -> "Signed out"
+                    checking -> "Checking saved sign-in"
+                    else -> "Not connected"
+                },
             )
             Box(
                 Modifier
@@ -435,7 +427,11 @@ fun IdeGitPanel(
                     }
                     Spacer(Modifier.height(18.dp))
                     Text(
-                        text = if (authExpired) "Sign in again" else "Connect GitHub",
+                        text = when {
+                            authExpired -> "Sign in again"
+                            checking -> "Checking GitHub"
+                            else -> "Connect GitHub"
+                        },
                         color = cc.text,
                         fontSize = 20.sp,
                         fontFamily = Sans,
@@ -444,10 +440,13 @@ fun IdeGitPanel(
                     )
                     Spacer(Modifier.height(8.dp))
                     Text(
-                        text = if (authExpired) {
-                            "GitHub no longer accepts the saved sign-in. Sign in again to pull, push and see changes."
-                        } else {
-                            "Sign in to clone your repositories, push your work and see changes."
+                        text = when {
+                            authExpired ->
+                                "GitHub no longer accepts the saved sign-in. Sign in again to pull, push and see changes."
+                            checking ->
+                                "Reading the saved sign-in from this phone. This only takes a moment."
+                            else ->
+                                "Sign in to clone your repositories, push your work and see changes."
                         },
                         color = cc.muted,
                         fontSize = 13.5.sp,
@@ -457,10 +456,15 @@ fun IdeGitPanel(
                     )
                     Spacer(Modifier.height(22.dp))
                     com.closecode.ui.components.PrimaryButton(
-                        text = if (authExpired) "Sign in again" else "Sign in with GitHub",
+                        text = when {
+                            authExpired -> "Sign in again"
+                            checking -> "Checking…"
+                            else -> "Sign in with GitHub"
+                        },
                         onClick = { signInOpen = true },
                         modifier = Modifier.fillMaxWidth().height(48.dp),
                         icon = "gh",
+                        enabled = !checking,
                     )
                     Spacer(Modifier.height(16.dp))
                     Text(
@@ -487,7 +491,7 @@ fun IdeGitPanel(
                 .fillMaxSize()
                 .background(cc.panel),
         ) {
-            val accountLabel = account?.login?.let { "Connected as @$it" } ?: "Connected"
+            val accountLabel = account?.let { "Connected as @$it" } ?: "Connected"
             GitPanelHeader(
                 title = "GitHub",
                 subtitle = if (remoteUrl == null) {
@@ -782,12 +786,12 @@ fun IdeGitPanel(
             Box(Modifier.fillMaxSize().background(c.mock.page)) {
                 GitHubSignIn(
                     onSignedIn = { fresh ->
-                        val kept = tokenStore.write(fresh)
-                        token = fresh
                         signInOpen = false
                         onGitHubChanged()
-                        if (!kept) {
-                            note = "Signed in. This phone cannot keep sign-ins safely, so it will ask again next time."
+                        scope.launch {
+                            if (!githubSession.signIn(fresh)) {
+                                note = "Signed in. This phone cannot keep sign-ins safely, so it will ask again next time."
+                            }
                         }
                     },
                     onDismiss = { signInOpen = false },
@@ -896,8 +900,9 @@ internal fun GitSourceControlPage(
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val online = rememberOnline()
-    val tokenStore = remember(context) { TokenStore(context) }
-    val token = remember(projectRoot) { tokenStore.read() }
+    val githubSession = remember(context) { GitHubSessionProvider.of(context) }
+    val github by githubSession.state.collectAsState()
+    val token = github.token
 
     var snapshot by remember(projectRoot) { mutableStateOf<GitSnapshot?>(null) }
     var remoteUrl by remember(projectRoot) { mutableStateOf<String?>(null) }
@@ -942,6 +947,7 @@ internal fun GitSourceControlPage(
         loading = false
     }
 
+    LaunchedEffect(githubSession) { githubSession.ensure() }
     LaunchedEffect(projectRoot, revision) { reload() }
 
     val changes = remember(snapshot) { snapshot?.let { gitAllChanges(it) } ?: emptyList() }

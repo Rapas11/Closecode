@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Text
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.Composable
@@ -31,8 +32,7 @@ import com.closecode.debug.BuildInfo
 import com.closecode.rememberProjectRepository
 import com.closecode.tools.ShellToolsManifest
 import com.closecode.tools.ShellToolsStore
-import com.closecode.ui.github.GitHubClient
-import com.closecode.ui.github.TokenStore
+import com.closecode.ui.github.GitHubSessionProvider
 import com.closecode.ui.ide.BackLog
 import com.closecode.ui.ide.DefaultTerminalCommands
 import com.closecode.ui.ide.GitHubSignIn
@@ -185,19 +185,10 @@ fun SettingsScreen(
     // below is composed before anything else can leave the route, it can never be skipped.
     val pages = rememberScreenStack<SettingsDestination>()
 
-    val tokenStore = remember(context) { TokenStore(context) }
-    var githubToken by remember { mutableStateOf(tokenStore.read()) }
-    var githubLogin by remember { mutableStateOf<String?>(null) }
-    val gitHubClient = remember { GitHubClient() }
+    val githubSession = remember(context) { GitHubSessionProvider.of(context) }
+    val github by githubSession.state.collectAsState()
     val authCommand = remember(context) { OpenCode.authCommand(context) }
-    LaunchedEffect(githubToken) {
-        val token = githubToken
-        githubLogin = if (token == null) {
-            null
-        } else {
-            withContext(Dispatchers.IO) { gitHubClient.currentUser(token).getOrNull()?.login }
-        }
-    }
+    LaunchedEffect(githubSession) { githubSession.ensure() }
 
     // The notification asks for the permissions screen; the page opens once and the flag clears.
     LaunchedEffect(openAgentPermissions) {
@@ -219,7 +210,15 @@ fun SettingsScreen(
         }
     }
 
-    val allSections = sections(live, githubLogin, settings, templateTab, loaded = liveLoaded)
+    val allSections = sections(
+        live,
+        github.login,
+        settings,
+        templateTab,
+        loaded = liveLoaded,
+        githubSignedIn = github.signedIn,
+        githubChecking = github.checking,
+    )
     val current = allSections.firstOrNull { it.id == activeId } ?: allSections.first()
 
     fun toast(text: String) {
@@ -377,29 +376,28 @@ fun SettingsScreen(
                 )
                 SettingsDestination.GitHubSignIn -> GitHubSignIn(
                     onSignedIn = { token ->
-                        val stored = tokenStore.write(token)
-                        githubToken = token
                         pages.pop()
                         onGitHubChanged()
-                        if (!stored) {
-                            android.widget.Toast.makeText(
-                                context,
-                                "Signed in for this session only: this phone cannot store " +
-                                    "the token securely.",
-                                android.widget.Toast.LENGTH_LONG,
-                            ).show()
+                        scope.launch {
+                            if (!githubSession.signIn(token)) {
+                                android.widget.Toast.makeText(
+                                    context,
+                                    "Signed in for this session only: this phone cannot store " +
+                                        "the token securely.",
+                                    android.widget.Toast.LENGTH_LONG,
+                                ).show()
+                            }
                         }
                     },
                     onDismiss = { pages.pop() },
                 )
                 SettingsDestination.SavedSignIns -> SavedSignInsPage(
-                    login = githubLogin,
+                    login = github.login,
                     onBack = { pages.pop() },
                     onSignOut = {
-                        tokenStore.clear()
-                        githubToken = null
-                        onGitHubChanged()
                         pages.pop()
+                        onGitHubChanged()
+                        scope.launch { githubSession.signOut() }
                     },
                 )
                 is SettingsDestination.Info -> when (page.page) {
@@ -656,10 +654,11 @@ fun SettingsScreen(
             destructive = true,
             onConfirm = {
                 confirmSignOut = false
-                tokenStore.clear()
-                githubToken = null
                 onGitHubChanged()
-                toast("Disconnected from GitHub")
+                scope.launch {
+                    githubSession.signOut()
+                    toast("Disconnected from GitHub")
+                }
             },
             onDismiss = { confirmSignOut = false },
         )

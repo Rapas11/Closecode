@@ -26,18 +26,16 @@ class AndroidProjectFilesTest {
         val result = AndroidProjectFiles.prepare(project, File("/files/sdk"))
 
         assertEquals(desktopWrapper, File(project, "gradlew").readText())
-        assertTrue(result.changed.contains(AndroidProjectFiles.GRADLEW_CLOSECODE))
+        assertTrue(result.changed.contains(AndroidProjectFiles.GRADLEW_PHONE))
         assertTrue(result.changed.contains("local.properties"))
-        val wrapper = File(project, AndroidProjectFiles.GRADLEW_CLOSECODE)
+        val wrapper = File(project, AndroidProjectFiles.GRADLEW_PHONE)
         assertTrue(wrapper.readText().startsWith("#!/system/bin/sh\n"))
         assertFalse(wrapper.readText().contains("/usr/bin/env"))
         assertTrue(wrapper.readText().contains("command -v gradle"))
         assertTrue(wrapper.readText().contains("GRADLE_USER_HOME"))
         assertTrue(wrapper.readText().contains("JAVA_HOME"))
-        assertTrue(wrapper.readText().contains("\"\$GRADLE_BIN\" \"\$@\""))
-        // The shim does not exec Gradle: it signs what Gradle built and then reports Gradle's
-        // own exit code, so a failed build is still a failed build.
-        assertTrue(wrapper.readText().contains("exit \"\$GRADLE_CODE\""))
+        assertTrue(wrapper.readText().contains("exec \"\$GRADLE_BIN\" \"\$@\""))
+        assertFalse(wrapper.readText().contains("closecode "))
         assertTrue(wrapper.canExecute())
         assertEquals("sdk.dir=/files/sdk", File(project, "local.properties").readText().trim())
     }
@@ -78,11 +76,12 @@ class AndroidProjectFilesTest {
         assertEquals(AndroidProjectFiles.GRADLEW, text)
         assertTrue(text.contains("android.aapt2FromMavenOverride"))
         assertTrue(text.contains("org.gradle.java.home"))
-        assertTrue(text.contains("CloseCode shim v2"))
+        assertTrue(text.contains("Phone Gradle shim v3"))
+        assertFalse(text.contains("closecode "))
     }
 
     @Test
-    fun theShimSignsWhatGradleBuiltAndFollowsTheSelectedJdk() {
+    fun theShimRunsGradleAndFollowsTheSelectedJdk() {
         val project = tmp.newFolder("app")
         File(project, "app/build.gradle.kts").apply {
             parentFile?.mkdirs()
@@ -96,14 +95,9 @@ class AndroidProjectFilesTest {
         // always run on the same Java.
         assertTrue(text.contains("org.gradle.java.home"))
         assertFalse(text.contains("if [ -z \"\$JAVA_HOME\" ] && [ -f \"\$PROPS\" ]"))
-        // Gradle signs with the stock AOSP key; the shim asks the app to sign it properly.
-        // Every variant is signed, so one key signs every build path.
-        assertTrue(text.contains("sign-apk"))
-        assertTrue(text.contains("build/outputs/apk/*/*.apk"))
-        assertFalse(
-            "the shim must not leave an APK alone just because it carries a signature",
-            text.contains("--if-unsigned"),
-        )
+        assertTrue(text.contains("exec \"\$GRADLE_BIN\" \"\$@\""))
+        assertFalse(text.contains("sign-apk"))
+        assertFalse(text.contains("ensure-build-tools"))
     }
 
     @Test
@@ -120,8 +114,25 @@ class AndroidProjectFilesTest {
         assertEquals("#!/system/bin/sh\necho custom\n", File(project, "gradlew").readText())
         assertEquals(
             AndroidProjectFiles.GRADLEW,
-            File(project, AndroidProjectFiles.GRADLEW_CLOSECODE).readText(),
+            File(project, AndroidProjectFiles.GRADLEW_PHONE).readText(),
         )
+        assertFalse(File(project, "gradlew.closecode").exists())
+    }
+
+    @Test
+    fun aLegacyPhoneWrapperIsRemoved() {
+        val project = tmp.newFolder("app")
+        File(project, "app/build.gradle.kts").apply {
+            parentFile?.mkdirs()
+            writeText("android {}\n")
+        }
+        File(project, "gradlew").writeText("#!/system/bin/sh\necho custom\n")
+        File(project, "gradlew.closecode").writeText(AndroidProjectFiles.GRADLEW)
+
+        AndroidProjectFiles.prepare(project, File("/files/sdk"))
+
+        assertFalse(File(project, "gradlew.closecode").exists())
+        assertTrue(File(project, AndroidProjectFiles.GRADLEW_PHONE).isFile)
     }
 
     @Test

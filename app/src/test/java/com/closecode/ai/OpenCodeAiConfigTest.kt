@@ -131,11 +131,11 @@ class OpenCodeAiConfigTest {
         val json = rules(
             Triple("*", "*", "allow"),
             Triple("shell", "*", "ask"),
-            Triple("shell", "closecode build*", "allow"),
+            Triple("shell", "./gradlew assemble*", "allow"),
         )
 
-        assertTrue(OpenCodeAiConfig.hasRule(json, "shell", "closecode build*", "allow"))
-        assertFalse(OpenCodeAiConfig.hasRule(json, "shell", "closecode run*", "ask"))
+        assertTrue(OpenCodeAiConfig.hasRule(json, "shell", "./gradlew assemble*", "allow"))
+        assertFalse(OpenCodeAiConfig.hasRule(json, "shell", "./gradlew install*", "ask"))
         assertEquals("ask", OpenCodeAiConfig.permission(json, "shell"))
     }
 

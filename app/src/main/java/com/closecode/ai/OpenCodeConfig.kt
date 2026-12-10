@@ -53,34 +53,6 @@ object OpenCodeConfig {
      * an unknown command is a prompt rather than a silent grant.
      */
     private val SAFE_SHELL = listOf(
-        "closecode describe*",
-        "closecode check*",
-        "closecode build*",
-        "closecode test*",
-        "closecode lint*",
-        "closecode format*",
-        "closecode package*",
-        "closecode release*",
-        "closecode app",
-        "closecode apps list*",
-        "closecode apps info*",
-        "closecode logcat*",
-        "closecode doctor*",
-        "closecode downloads*",
-        "closecode jobs list*",
-        "closecode jobs logs*",
-        "closecode toolchain status*",
-        "closecode tools status*",
-        "closecode config show*",
-        "closecode signing status*",
-        "closecode github status*",
-        "closecode consent status*",
-        "closecode audit tail*",
-        "closecode gradle assemble*",
-        "closecode gradle test*",
-        "closecode gradle lint*",
-        "closecode gradle check*",
-        "closecode gradle tasks*",
         "git status*",
         "git diff*",
         "git log*",
@@ -93,50 +65,50 @@ object OpenCodeConfig {
         "./gradlew test*",
         "./gradlew lint*",
         "./gradlew check*",
+        "./gradlew.phone --version",
+        "./gradlew.phone tasks*",
+        "./gradlew.phone assemble*",
+        "./gradlew.phone test*",
+        "./gradlew.phone lint*",
+        "./gradlew.phone check*",
+        "gradle --version",
+        "gradle tasks*",
+        "gradle assemble*",
+        "gradle test*",
+        "gradle lint*",
+        "gradle check*",
     )
 
     /**
-     * Installing, launching or driving the app is the point where the user decides who
+     * Installing, uninstalling or launching the app is the point where the user decides who
      * tests the build. These rules come after the safe list, so they win.
      */
     private val TEST_APP_ASKS = listOf(
-        "closecode install*",
-        "closecode launch*",
-        "closecode run*",
-        "closecode restart*",
-        "closecode ui*",
-        "closecode input*",
-        "closecode screenshot*",
-        "closecode test-ui*",
-        "closecode apps install*",
-        "closecode apps uninstall*",
-        "closecode apps launch*",
-        "closecode apps clear*",
-        "closecode gradle install*",
-        "closecode gradle launch*",
         "./gradlew install*",
         "./gradlew uninstall*",
         "./gradlew launch*",
+        "./gradlew.phone install*",
+        "./gradlew.phone uninstall*",
+        "./gradlew.phone launch*",
     )
 
     /**
      * MCP actions that install, launch or drive the app. OpenCode names a server tool
-     * `<server>_<tool>`, so these match the `closecode` server's tool names.
+     * `<server>_<tool>`, so these match the `phone` server's tool names.
      */
-    private val MCP_TEST_APP_ASKS = listOf(
-        "closecode_run",
-        "closecode_install",
-        "closecode_launch",
-        "closecode_ui_dump",
-        "closecode_ui_assert",
-        "closecode_ui_tap",
-        "closecode_ui_back",
-        "closecode_ui_swipe",
-        "closecode_ui_type",
-        "closecode_ui_scroll",
-        "closecode_ui_wait",
-        "closecode_screenshot",
-        "closecode_apps_launch",
+    private val PHONE_TOOL_ASKS = listOf(
+        "phone_install",
+        "phone_launch",
+        "phone_ui_dump",
+        "phone_ui_assert",
+        "phone_ui_tap",
+        "phone_ui_longpress",
+        "phone_ui_key",
+        "phone_ui_swipe",
+        "phone_ui_type",
+        "phone_ui_scroll",
+        "phone_ui_wait",
+        "phone_screenshot",
     )
 
     /** Destructive or privileged shell work asks first. */
@@ -180,7 +152,7 @@ object OpenCodeConfig {
             add(rule("edit", pattern, "ask"))
         }
         addShellPolicy()
-        for (action in MCP_TEST_APP_ASKS) add(rule(action, "*", "ask"))
+        for (action in PHONE_TOOL_ASKS) add(rule(action, "*", "ask"))
     }
 
     /** The default file as OpenCode V2 accepts it. */
@@ -194,16 +166,17 @@ object OpenCodeConfig {
      * Registers the app's own MCP endpoint. The port and bearer token change on every app
      * start, so this is written before each OpenCode launch; every other MCP server is kept.
      */
-    fun installMcp(configHome: File, port: Int, token: String): Boolean {
+    fun installPhoneMcp(configHome: File, port: Int, token: String): Boolean {
         val file = file(configHome)
         val json = OpenCodeAiConfig.read(file) ?: return false
         val mcp = json.get("mcp") as? JsonObject ?: JsonObject().also { json.add("mcp", it) }
-        // V1 kept server names directly under mcp; do not leave a second closecode entry.
         mcp.remove("closecode")
+        mcp.remove("phone")
         val servers = mcp.get("servers") as? JsonObject ?: JsonObject().also {
             mcp.add("servers", it)
         }
-        servers.add("closecode", JsonObject().apply {
+        servers.remove("closecode")
+        servers.add("phone", JsonObject().apply {
             addProperty("type", "remote")
             addProperty("url", "http://127.0.0.1:$port/mcp")
             addProperty("oauth", false)
@@ -285,12 +258,11 @@ object OpenCodeConfig {
      * exists. The migration replaces only the rules this policy owns, so it is safe to re-run.
      */
     fun shellPolicyStamp(configHome: File): File =
-        File(directory(configHome), ".closecode-shell-policy-2")
+        File(directory(configHome), ".phone-shell-policy-3")
 
     /**
-     * Replaces the old open shell with the ordered policy: routine build/check work stays
-     * hands-free, installing or testing the app asks, destructive commands ask, and privileged
-     * commands are denied.
+     * Replaces the old open shell with the ordered policy: routine Gradle work stays hands-free,
+     * install or launch tasks ask, destructive commands ask, and privileged commands are denied.
      *
      * The user's own rules survive. Only rules this policy owns are replaced; a stricter
      * `shell * deny` stays after the block and still wins.
@@ -313,6 +285,7 @@ object OpenCodeConfig {
             val effect = field(rule, "effect")
             // The old wildcard shell allow is exactly what this migration removes.
             if (action == "shell" && resource == "*" && effect == "allow") continue
+            if (action == "shell" && resource.startsWith("closecode ")) continue
             if (managed.contains(Triple(action, resource, effect))) continue
             if (!inserted && action == "shell") {
                 next.addShellPolicy()
@@ -327,15 +300,15 @@ object OpenCodeConfig {
     }
 
     /**
-     * The one-time marker for the MCP test-tool asks. Bump the suffix when [MCP_TEST_APP_ASKS]
+     * The one-time marker for the phone bridge asks. Bump the suffix when [PHONE_TOOL_ASKS]
      * gains a tool, so existing configs get the new ask instead of the wildcard allow.
      */
     fun mcpPolicyStamp(configHome: File): File =
-        File(directory(configHome), ".closecode-mcp-policy-2")
+        File(directory(configHome), ".phone-mcp-policy-3")
 
     /**
-     * Adds the asks for the MCP tools that install, launch or drive the app. A rule the user
-     * already wrote for an action is left alone, even when it is stricter or looser.
+     * Replaces the old CloseCode MCP asks with the phone bridge asks. A rule the user already
+     * wrote for a phone action is left alone, even when it is stricter or looser.
      */
     fun ensureMcpPolicy(configHome: File): Boolean {
         val file = file(configHome)
@@ -344,7 +317,16 @@ object OpenCodeConfig {
         val json = OpenCodeAiConfig.read(file) ?: return false
         val rules = json.getAsJsonArray("permissions") ?: return false
         var changed = false
-        for (action in MCP_TEST_APP_ASKS) {
+        var index = rules.size() - 1
+        while (index >= 0) {
+            val rule = rules.get(index) as? JsonObject
+            if (rule != null && field(rule, "action").startsWith("closecode_")) {
+                rules.remove(index)
+                changed = true
+            }
+            index--
+        }
+        for (action in PHONE_TOOL_ASKS) {
             if (!hasAction(rules, action)) {
                 rules.add(rule(action, "*", "ask"))
                 changed = true

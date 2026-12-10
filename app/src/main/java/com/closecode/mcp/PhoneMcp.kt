@@ -4,7 +4,7 @@ import android.content.Context
 import java.security.SecureRandom
 
 /** Owns the one loopback MCP server for the app process. */
-object CloseCodeMcp {
+object PhoneMcp {
     data class Endpoint(val port: Int, val token: String)
 
     private val lock = Any()
@@ -17,7 +17,7 @@ object CloseCodeMcp {
         val current = server
         if (current != null && current.isRunning()) return endpoint
         val token = newToken()
-        val started = McpServer(CloseCodeMcpHandler(context.applicationContext), token)
+        val started = McpServer(PhoneMcpHandler(context.applicationContext), token)
         val port = runCatching { started.start() }.getOrNull() ?: return null
         server = started
         endpoint = Endpoint(port, token)
